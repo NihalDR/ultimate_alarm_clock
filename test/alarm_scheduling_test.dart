@@ -8,17 +8,23 @@ AlarmModel _buildAlarm({
   required int minute,
   required List<bool> days,
   bool isEnabled = true,
+  String alarmDate = '',
+  bool ringOn = false,
+  String? firestoreId,
   int? minutesSinceMidnightOverride,
 }) {
   final hh = hour.toString().padLeft(2, '0');
   final mm = minute.toString().padLeft(2, '0');
   return AlarmModel.fromMap({
     'alarmID': id,
+    'firestoreId': firestoreId,
     'alarmTime': '$hh:$mm',
     'minutesSinceMidnight':
         minutesSinceMidnightOverride ?? (hour * 60 + minute),
     'days': days,
     'isEnabled': isEnabled,
+    'alarmDate': alarmDate,
+    'ringOn': ringOn,
   });
 }
 
@@ -26,7 +32,49 @@ void main() {
   // 2026-12-07 is a Monday (weekday == 1).
   final monday1000 = DateTime(2026, 12, 7, 10, 0);
 
+  group('Utils.tryParseAlarmDate', () {
+    test('parses standard and trailing-space alarm dates safely', () {
+      expect(Utils.tryParseAlarmDate('2026-12-11 '), DateTime(2026, 12, 11));
+      expect(Utils.tryParseAlarmDate('2026-12-11'), DateTime(2026, 12, 11));
+      expect(Utils.tryParseAlarmDate(''), isNull);
+      expect(Utils.tryParseAlarmDate('   '), isNull);
+      expect(Utils.tryParseAlarmDate('invalid-date'), isNull);
+    });
+  });
+
   group('Utils.getMinutesUntilNextOccurrence', () {
+    test('does not subtract a minute when treatCurrentMinuteAsPassed is true', () {
+      final monday1100 = _buildAlarm(
+        id: 'mon-1100',
+        hour: 11,
+        minute: 0,
+        days: [true, false, false, false, false, false, false],
+      );
+      final tuesday0000 = _buildAlarm(
+        id: 'tue-0000',
+        hour: 0,
+        minute: 0,
+        days: [false, true, false, false, false, false, false],
+      );
+
+      expect(
+        Utils.getMinutesUntilNextOccurrence(
+          monday1100,
+          now: monday1000,
+          treatCurrentMinuteAsPassed: true,
+        ),
+        60,
+      );
+      expect(
+        Utils.getMinutesUntilNextOccurrence(
+          tuesday0000,
+          now: DateTime(2026, 12, 7, 23, 59),
+          treatCurrentMinuteAsPassed: true,
+        ),
+        1,
+      );
+    });
+
     test('passed single-day repeating alarm today wraps 7 days ahead', () {
       final monday0800 = _buildAlarm(
         id: 'mon-0800',
@@ -178,7 +226,7 @@ void main() {
           now: monday1000,
           treatCurrentMinuteAsPassed: true,
         ),
-        7 * Duration.minutesPerDay - 1,
+        7 * Duration.minutesPerDay,
       );
       expect(
         Utils.getMinutesUntilNextOccurrence(
@@ -186,7 +234,7 @@ void main() {
           now: monday1000,
           treatCurrentMinuteAsPassed: true,
         ),
-        2 * Duration.minutesPerDay - 1,
+        2 * Duration.minutesPerDay,
       );
       expect(
         Utils.getMinutesUntilNextOccurrence(
@@ -194,7 +242,7 @@ void main() {
           now: monday1000,
           treatCurrentMinuteAsPassed: true,
         ),
-        Duration.minutesPerDay - 1,
+        Duration.minutesPerDay,
       );
     });
 
@@ -235,11 +283,126 @@ void main() {
         treatCurrentMinuteAsPassed: true,
       );
 
-      expect(tueMinutes, 0);
-      expect(nextMon0000Minutes, 6 * Duration.minutesPerDay);
-      expect(nextMon2359Minutes, 7 * Duration.minutesPerDay - 1);
+      expect(tueMinutes, 1);
+      expect(nextMon0000Minutes, 6 * Duration.minutesPerDay + 1);
+      expect(nextMon2359Minutes, 7 * Duration.minutesPerDay);
       expect(tueMinutes < nextMon0000Minutes, isTrue);
       expect(nextMon0000Minutes < nextMon2359Minutes, isTrue);
+    });
+
+    test('honors future alarmDate for ringOn and undated repeat-free alarms', () {
+      // Friday 2026-12-11 (4 days after Monday 2026-12-07).
+      final friday1100 = _buildAlarm(
+        id: 'fri-1100',
+        hour: 11,
+        minute: 0,
+        days: List<bool>.filled(7, false),
+        alarmDate: '2026-12-11 ',
+        ringOn: true,
+      );
+      final fridayNoFlag = _buildAlarm(
+        id: 'fri-1100-no-flag',
+        hour: 11,
+        minute: 0,
+        days: List<bool>.filled(7, false),
+        alarmDate: '2026-12-11',
+        ringOn: false,
+      );
+      final pastDateOneTime = _buildAlarm(
+        id: 'past-date',
+        hour: 11,
+        minute: 0,
+        days: List<bool>.filled(7, false),
+        alarmDate: '2026-12-05 ',
+        ringOn: false,
+      );
+
+      expect(
+        Utils.getMinutesUntilNextOccurrence(friday1100, now: monday1000),
+        4 * Duration.minutesPerDay + 60,
+      );
+      expect(
+        Utils.getMinutesUntilNextOccurrence(fridayNoFlag, now: monday1000),
+        4 * Duration.minutesPerDay + 60,
+      );
+      expect(
+        Utils.getMinutesUntilNextOccurrence(pastDateOneTime, now: monday1000),
+        60,
+      );
+    });
+
+    test('handles today ringOn future and already-passed without negatives', () {
+      final todayRingOnUpcoming = _buildAlarm(
+        id: 'today-upcoming',
+        hour: 11,
+        minute: 0,
+        days: List<bool>.filled(7, false),
+        alarmDate: '2026-12-07 ',
+        ringOn: true,
+      );
+      final todayRingOnPassed = _buildAlarm(
+        id: 'today-passed',
+        hour: 9,
+        minute: 0,
+        days: List<bool>.filled(7, false),
+        alarmDate: '2026-12-07 ',
+        ringOn: true,
+      );
+
+      expect(
+        Utils.getMinutesUntilNextOccurrence(
+          todayRingOnUpcoming,
+          now: monday1000,
+        ),
+        60,
+      );
+      expect(
+        Utils.getMinutesUntilNextOccurrence(todayRingOnPassed, now: monday1000),
+        Duration.minutesPerDay - 60,
+      );
+    });
+  });
+
+  group('Utils.getNextOccurrenceDateTime', () {
+    test('returns exact local DateTime for weekday and date-specific alarms', () {
+      final thursday1100 = _buildAlarm(
+        id: 'thu-1100',
+        hour: 11,
+        minute: 0,
+        days: [false, false, false, true, false, false, false],
+      );
+      final friday1100 = _buildAlarm(
+        id: 'fri-1100',
+        hour: 11,
+        minute: 0,
+        days: List<bool>.filled(7, false),
+        alarmDate: '2026-12-11 ',
+        ringOn: true,
+      );
+      final monday1000WithSeconds = DateTime(2026, 12, 7, 10, 0, 30);
+      final mon1000 = _buildAlarm(
+        id: 'mon-1000',
+        hour: 10,
+        minute: 0,
+        days: [true, false, false, false, false, false, false],
+      );
+
+      expect(
+        Utils.getNextOccurrenceDateTime(thursday1100, now: monday1000),
+        DateTime(2026, 12, 10, 11, 0),
+      );
+      expect(
+        Utils.getNextOccurrenceDateTime(friday1100, now: monday1000),
+        DateTime(2026, 12, 11, 11, 0),
+      );
+      expect(
+        Utils.getNextOccurrenceDateTime(
+          mon1000,
+          now: monday1000WithSeconds,
+          treatCurrentMinuteAsPassed: true,
+        ),
+        DateTime(2026, 12, 14, 10, 0),
+      );
     });
   });
 
@@ -311,6 +474,32 @@ void main() {
       );
 
       expect(first.alarmID, 'tue-0700');
+    });
+
+    test('Tuesday repeating alarm beats Friday date-specific alarm on Monday', () {
+      final monTue0800 = _buildAlarm(
+        id: 'mon-tue-0800',
+        hour: 8,
+        minute: 0,
+        days: [true, true, false, false, false, false, false],
+      );
+      final friday1100 = _buildAlarm(
+        id: 'fri-1100',
+        hour: 11,
+        minute: 0,
+        days: List<bool>.filled(7, false),
+        alarmDate: '2026-12-11 ',
+        ringOn: true,
+      );
+
+      final first = Utils.getFirstScheduledAlarm(
+        friday1100,
+        monTue0800,
+        now: monday1000,
+        treatCurrentMinuteAsPassed: true,
+      );
+
+      expect(first.alarmID, 'mon-tue-0800');
     });
 
     test('multi-day alarm ringing in 2 days beats 7-day passed alarm', () {
@@ -413,7 +602,7 @@ void main() {
       }
     });
 
-    test('respects isEnabled and empty-DB sentinel (-1)', () {
+    test('respects isEnabled and empty-DB sentinel (-1) while keeping 00:00', () {
       final disabledEarlier = _buildAlarm(
         id: 'disabled',
         hour: 10,
@@ -424,6 +613,12 @@ void main() {
       final enabledLater = _buildAlarm(
         id: 'enabled',
         hour: 12,
+        minute: 0,
+        days: List<bool>.filled(7, false),
+      );
+      final midnightValid = _buildAlarm(
+        id: 'midnight',
+        hour: 0,
         minute: 0,
         days: List<bool>.filled(7, false),
       );
@@ -446,10 +641,10 @@ void main() {
       expect(
         Utils.getFirstScheduledAlarm(
           emptySentinel,
-          enabledLater,
+          midnightValid,
           now: monday1000,
         ).alarmID,
-        'enabled',
+        'midnight',
       );
       expect(
         Utils.getFirstScheduledAlarm(
@@ -462,8 +657,127 @@ void main() {
     });
   });
 
+  group('Utils.selectLatestAlarm', () {
+    test('keeps firing repeating alarm selected after trigger minute', () {
+      final monday0800 = _buildAlarm(
+        id: 'mon-0800',
+        hour: 8,
+        minute: 0,
+        days: [true, false, false, false, false, false, false],
+      );
+      final once0900 = _buildAlarm(
+        id: 'once-0900',
+        hour: 9,
+        minute: 0,
+        days: List<bool>.filled(7, false),
+      );
+      final fallback = _buildAlarm(
+        id: 'fallback',
+        hour: 0,
+        minute: 0,
+        days: List<bool>.filled(7, false),
+      );
+      final monday0801 = DateTime(2026, 12, 7, 8, 1);
+
+      expect(
+        Utils.selectLatestAlarm(
+          [monday0800, once0900],
+          fallback,
+          wantNextAlarm: false,
+          triggeredAlarmId: 'mon-0800',
+          now: monday0801,
+        ).alarmID,
+        'mon-0800',
+      );
+
+      // Even without triggeredAlarmId, recent-trigger lookback resolves 08:00.
+      expect(
+        Utils.selectLatestAlarm(
+          [monday0800, once0900],
+          fallback,
+          wantNextAlarm: false,
+          now: monday0801,
+        ).alarmID,
+        'mon-0800',
+      );
+
+      // Next-occurrence lookup still picks 09:00 over passed repeating 08:00.
+      expect(
+        Utils.selectLatestAlarm(
+          [monday0800, once0900],
+          fallback,
+          wantNextAlarm: true,
+          now: monday0801,
+        ).alarmID,
+        'once-0900',
+      );
+    });
+
+    test('matches shared alarms by firestoreId and crosses midnight safely', () {
+      final mon2359Shared = _buildAlarm(
+        id: '',
+        firestoreId: 'shared-mon-2359',
+        hour: 23,
+        minute: 59,
+        days: [true, false, false, false, false, false, false],
+      );
+      final tue0030Shared = _buildAlarm(
+        id: '',
+        firestoreId: 'shared-tue-0030',
+        hour: 0,
+        minute: 30,
+        days: [false, true, false, false, false, false, false],
+      );
+      final fallback = _buildAlarm(
+        id: 'fallback',
+        hour: 0,
+        minute: 0,
+        days: List<bool>.filled(7, false),
+      );
+      final tuesday0001 = DateTime(2026, 12, 8, 0, 1);
+
+      expect(
+        Utils.selectLatestAlarm(
+          [mon2359Shared, tue0030Shared],
+          fallback,
+          wantNextAlarm: false,
+          triggeredAlarmId: 'shared-mon-2359',
+          now: tuesday0001,
+        ).firestoreId,
+        'shared-mon-2359',
+      );
+      expect(
+        Utils.selectLatestAlarm(
+          [mon2359Shared, tue0030Shared],
+          fallback,
+          wantNextAlarm: false,
+          now: tuesday0001,
+        ).firestoreId,
+        'shared-mon-2359',
+      );
+    });
+
+    test('marks fallback minutesSinceMidnight as -1 when list is empty', () {
+      final fallback = _buildAlarm(
+        id: 'fallback',
+        hour: 10,
+        minute: 0,
+        days: List<bool>.filled(7, false),
+      );
+
+      final result = Utils.selectLatestAlarm(
+        [],
+        fallback,
+        wantNextAlarm: true,
+        now: monday1000,
+      );
+
+      expect(result.minutesSinceMidnight, -1);
+    });
+  });
+
   group('Upcoming alarm ordering', () {
-    test('sorts enabled alarms strictly by next occurrence', () {
+    test('sorts enabled alarms strictly by next occurrence including dates', () {
       final alarms = [
         _buildAlarm(
           id: 'passed-mon-only',
@@ -477,6 +791,14 @@ void main() {
           minute: 15,
           days: List<bool>.filled(7, false),
           isEnabled: false,
+        ),
+        _buildAlarm(
+          id: 'friday-ring-on',
+          hour: 11,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2026-12-11 ',
+          ringOn: true,
         ),
         _buildAlarm(
           id: 'passed-mon-wed',
@@ -521,6 +843,7 @@ void main() {
           'upcoming-mon-1100',
           'exact-once-1000',
           'passed-mon-wed',
+          'friday-ring-on',
           'passed-mon-only',
           'disabled-1015',
         ],

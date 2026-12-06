@@ -127,6 +127,32 @@ class Utils {
     return DateTime(year,month,day);
   }
 
+  static DateTime? tryParseAlarmDate(String date) {
+    final trimmed = date.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+
+    final isoCandidate =
+        trimmed.length >= 10 ? trimmed.substring(0, 10) : trimmed;
+    final parsedIso = DateTime.tryParse(isoCandidate);
+    if (parsedIso != null) {
+      return DateTime(parsedIso.year, parsedIso.month, parsedIso.day);
+    }
+
+    final parts = trimmed.split('-');
+    if (parts.length == 3) {
+      final year = int.tryParse(parts[0].trim());
+      final month = int.tryParse(parts[1].trim());
+      final day = int.tryParse(parts[2].trim());
+      if (year != null && month != null && day != null) {
+        return DateTime(year, month, day);
+      }
+    }
+
+    return null;
+  }
+
   static DateTime? stringToDateTime(String timeString) {
     try {
       final parts = timeString.split(':');
@@ -493,27 +519,49 @@ class Utils {
     }
   }
 
-  /// Returns the number of minutes until [alarm] next rings relative to [now].
-  ///
-  /// When [treatCurrentMinuteAsPassed] is `true`, an alarm matching the current
-  /// minute is deferred to its next occurrence instead of returning `0`.
-  static int getMinutesUntilNextOccurrence(
-    AlarmModel alarm, {
-    DateTime? now,
-    bool treatCurrentMinuteAsPassed = false,
+  static int _daysUntilNextOccurrence(
+    AlarmModel alarm,
+    DateTime currentTime, {
+    required bool treatCurrentMinuteAsPassed,
   }) {
-    final currentTime = now ?? DateTime.now();
-    final referenceMinutes =
-        currentTime.hour * 60 +
-        currentTime.minute +
-        (treatCurrentMinuteAsPassed ? 1 : 0);
+    final currentMinutes = currentTime.hour * 60 + currentTime.minute;
+    final diff = alarm.minutesSinceMidnight - currentMinutes;
+    final canTriggerInCurrentMinute = !treatCurrentMinuteAsPassed;
+    final hasRepeatDays = alarm.days.any((day) => day);
+
+    // Date-specific alarms (set via Ring On or an undated repeat-free future
+    // alarmDate) take precedence before applying daily/weekly wraparound.
+    final parsedDate = tryParseAlarmDate(alarm.alarmDate);
+    if (parsedDate != null) {
+      final todayUtc = DateTime.utc(
+        currentTime.year,
+        currentTime.month,
+        currentTime.day,
+      );
+      final alarmDateUtc = DateTime.utc(
+        parsedDate.year,
+        parsedDate.month,
+        parsedDate.day,
+      );
+      final dateDaysDiff = alarmDateUtc.difference(todayUtc).inDays;
+
+      if (dateDaysDiff > 0 && (alarm.ringOn || !hasRepeatDays)) {
+        return dateDaysDiff;
+      }
+
+      if (dateDaysDiff == 0 && alarm.ringOn) {
+        if (diff > 0 || (diff == 0 && canTriggerInCurrentMinute)) {
+          return 0;
+        }
+      }
+    }
 
     // One-time or daily alarm
-    if (alarm.days.isEmpty ||
-        alarm.days.every((day) => !day) ||
-        alarm.days.every((day) => day)) {
-      final diff = alarm.minutesSinceMidnight - referenceMinutes;
-      return diff < 0 ? diff + Duration.minutesPerDay : diff;
+    if (!hasRepeatDays || alarm.days.every((day) => day)) {
+      if (diff > 0 || (diff == 0 && canTriggerInCurrentMinute)) {
+        return 0;
+      }
+      return 1;
     }
 
     final currentDay = currentTime.weekday - 1; // Monday is 0
@@ -524,22 +572,188 @@ class Utils {
     for (int i = 0; i <= dayCount; i++) {
       final dayIndex = (currentDay + i) % dayCount;
       if (alarm.days[dayIndex]) {
-        final candidate =
-            i * Duration.minutesPerDay +
-            (alarm.minutesSinceMidnight - referenceMinutes);
-        if (candidate >= 0) {
-          return candidate;
+        final candidate = i * Duration.minutesPerDay + diff;
+        if (candidate > 0 || (candidate == 0 && canTriggerInCurrentMinute)) {
+          return i;
         }
       }
     }
 
-    return Duration.minutesPerDay;
+    return 1;
+  }
+
+  /// Returns the number of minutes until [alarm] next rings relative to [now].
+  ///
+  /// When [treatCurrentMinuteAsPassed] is `true`, an alarm matching the current
+  /// minute is deferred to its next occurrence instead of returning `0`.
+  static int getMinutesUntilNextOccurrence(
+    AlarmModel alarm, {
+    DateTime? now,
+    bool treatCurrentMinuteAsPassed = false,
+  }) {
+    final currentTime = now ?? DateTime.now();
+    final currentMinutes = currentTime.hour * 60 + currentTime.minute;
+    final daysUntil = _daysUntilNextOccurrence(
+      alarm,
+      currentTime,
+      treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+    );
+
+    return daysUntil * Duration.minutesPerDay +
+        (alarm.minutesSinceMidnight - currentMinutes);
+  }
+
+  /// Returns the local [DateTime] of [alarm]'s next scheduled occurrence.
+  static DateTime getNextOccurrenceDateTime(
+    AlarmModel alarm, {
+    DateTime? now,
+    bool treatCurrentMinuteAsPassed = false,
+  }) {
+    final currentTime = now ?? DateTime.now();
+    final daysUntil = _daysUntilNextOccurrence(
+      alarm,
+      currentTime,
+      treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+    );
+    final normalizedMinutes =
+        alarm.minutesSinceMidnight >= 0 ? alarm.minutesSinceMidnight : 0;
+
+    return DateTime(
+      currentTime.year,
+      currentTime.month,
+      currentTime.day + daysUntil,
+      normalizedMinutes ~/ 60,
+      normalizedMinutes % 60,
+    );
+  }
+
+  static int? _minutesSinceRecentOccurrence(
+    AlarmModel alarm,
+    DateTime currentTime, {
+    int maxLookbackMinutes = 60,
+  }) {
+    if (alarm.minutesSinceMidnight < 0) {
+      return null;
+    }
+
+    final currentMinutes = currentTime.hour * 60 + currentTime.minute;
+    final hasRepeatDays = alarm.days.any((day) => day);
+    final parsedDate = tryParseAlarmDate(alarm.alarmDate);
+
+    for (int dayOffset = 0; dayOffset <= 1; dayOffset++) {
+      final elapsed =
+          dayOffset * Duration.minutesPerDay +
+          (currentMinutes - alarm.minutesSinceMidnight);
+      if (elapsed < 0 || elapsed > maxLookbackMinutes) {
+        continue;
+      }
+
+      final candidateDate = DateTime(
+        currentTime.year,
+        currentTime.month,
+        currentTime.day - dayOffset,
+      );
+
+      if (parsedDate != null) {
+        final candidateUtc = DateTime.utc(
+          candidateDate.year,
+          candidateDate.month,
+          candidateDate.day,
+        );
+        final parsedUtc = DateTime.utc(
+          parsedDate.year,
+          parsedDate.month,
+          parsedDate.day,
+        );
+        if (alarm.ringOn && candidateUtc != parsedUtc) {
+          continue;
+        }
+        if (!hasRepeatDays && !alarm.ringOn && parsedUtc.isAfter(candidateUtc)) {
+          continue;
+        }
+      }
+
+      if (hasRepeatDays) {
+        final dayIndex = candidateDate.weekday - 1;
+        if (dayIndex >= alarm.days.length || !alarm.days[dayIndex]) {
+          continue;
+        }
+      }
+
+      return elapsed;
+    }
+
+    return null;
+  }
+
+  /// Selects the next scheduled alarm ([wantNextAlarm] = `true`) or the
+  /// currently ringing alarm ([wantNextAlarm] = `false`) from [alarms].
+  ///
+  /// When resolving the currently ringing alarm, [triggeredAlarmId] takes
+  /// precedence so delayed startups still match the fired alarm even after its
+  /// trigger minute has passed.
+  static AlarmModel selectLatestAlarm(
+    List<AlarmModel> alarms,
+    AlarmModel fallbackRecord, {
+    required bool wantNextAlarm,
+    String? triggeredAlarmId,
+    DateTime? now,
+  }) {
+    if (alarms.isEmpty) {
+      fallbackRecord.minutesSinceMidnight = -1;
+      return fallbackRecord;
+    }
+
+    final currentTime = now ?? DateTime.now();
+
+    if (!wantNextAlarm &&
+        triggeredAlarmId != null &&
+        triggeredAlarmId.isNotEmpty) {
+      for (final alarm in alarms) {
+        if (alarm.alarmID == triggeredAlarmId ||
+            alarm.firestoreId == triggeredAlarmId) {
+          return alarm;
+        }
+      }
+    }
+
+    if (!wantNextAlarm) {
+      AlarmModel? mostRecentTriggered;
+      int? smallestElapsed;
+      for (final alarm in alarms) {
+        final elapsed = _minutesSinceRecentOccurrence(alarm, currentTime);
+        if (elapsed != null &&
+            (smallestElapsed == null || elapsed < smallestElapsed)) {
+          smallestElapsed = elapsed;
+          mostRecentTriggered = alarm;
+        }
+      }
+      if (mostRecentTriggered != null) {
+        return mostRecentTriggered;
+      }
+    }
+
+    return alarms.reduce((a, b) {
+      final aTimeUntilNextAlarm = getMinutesUntilNextOccurrence(
+        a,
+        now: currentTime,
+        treatCurrentMinuteAsPassed: wantNextAlarm,
+      );
+      final bTimeUntilNextAlarm = getMinutesUntilNextOccurrence(
+        b,
+        now: currentTime,
+        treatCurrentMinuteAsPassed: wantNextAlarm,
+      );
+
+      return aTimeUntilNextAlarm < bTimeUntilNextAlarm ? a : b;
+    });
   }
 
   static AlarmModel getFirstScheduledAlarm(
     AlarmModel alarm1,
     AlarmModel alarm2, {
     DateTime? now,
+    bool treatCurrentMinuteAsPassed = false,
   }) {
     final alarm1HasTime = alarm1.minutesSinceMidnight >= 0;
     final alarm2HasTime = alarm2.minutesSinceMidnight >= 0;
@@ -558,8 +772,16 @@ class Utils {
     final currentTime = now ?? DateTime.now();
 
     // Compare the time until the next occurrence for each alarm
-    return getMinutesUntilNextOccurrence(alarm1, now: currentTime) <
-            getMinutesUntilNextOccurrence(alarm2, now: currentTime)
+    return getMinutesUntilNextOccurrence(
+              alarm1,
+              now: currentTime,
+              treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+            ) <
+            getMinutesUntilNextOccurrence(
+              alarm2,
+              now: currentTime,
+              treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+            )
         ? alarm1
         : alarm2;
   }

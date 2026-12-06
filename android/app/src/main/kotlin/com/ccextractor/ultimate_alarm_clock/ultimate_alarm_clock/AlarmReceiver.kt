@@ -38,12 +38,16 @@ class AlarmReceiver : BroadcastReceiver() {
         lastTriggeredTime = currentTime
         lastTriggeredType = alarmType
         
+        val alarmID = intent.getStringExtra("alarmID") ?: ""
         val logdbHelper = LogDatabaseHelper(context)
         val flutterIntent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             putExtra("initialRoute", "/")
             putExtra("alarmRing", "true")
             putExtra("isAlarm", "true")
+            if (alarmID.isNotEmpty()) {
+                putExtra("alarmID", alarmID)
+            }
             if (isSharedAlarm) {
                 putExtra("isSharedAlarm", true)
                 Log.d("AlarmReceiver", "Setting isSharedAlarm=true in Flutter intent")

@@ -50,7 +50,7 @@ class MainActivity : FlutterActivity() {
         const val SHARED_ALARM_KEY = "isSharedAlarm"
         private var isAlarm: String? = "true"
         private var isSharedAlarm: Boolean = false
-        val alarmConfig = hashMapOf("shouldAlarmRing" to false, "alarmIgnore" to false, "isSharedAlarm" to false)
+        val alarmConfig = hashMapOf<String, Any>("shouldAlarmRing" to false, "alarmIgnore" to false, "isSharedAlarm" to false, "alarmID" to "")
         private var ringtone: Ringtone? = null
         private var systemRingtone: Ringtone? = null
         private var audioManager: AudioManager? = null
@@ -107,6 +107,7 @@ class MainActivity : FlutterActivity() {
                 alarmConfig["shouldAlarmRing"] = true
             }
             isAlarm = intent.getStringExtra(ALARM_TYPE)
+            alarmConfig["alarmID"] = intent.getStringExtra("alarmID") ?: ""
             
             
             isSharedAlarm = intent.getBooleanExtra(SHARED_ALARM_KEY, false)
@@ -122,6 +123,7 @@ class MainActivity : FlutterActivity() {
             val cleanIntent = Intent(intent)
             cleanIntent.removeExtra(EXTRA_KEY)
             cleanIntent.removeExtra(SHARED_ALARM_KEY)
+            cleanIntent.removeExtra("alarmID")
             setIntent(cleanIntent)
             println("NATIVE SAID OK")
         } else {
@@ -132,6 +134,7 @@ class MainActivity : FlutterActivity() {
             val cleanIntent = Intent(intent)
             cleanIntent.removeExtra(EXTRA_KEY)
             cleanIntent.removeExtra(SHARED_ALARM_KEY)
+            cleanIntent.removeExtra("alarmID")
             
             
             methodChannel1.invokeMethod("appStartup", alarmConfig)
@@ -139,6 +142,7 @@ class MainActivity : FlutterActivity() {
             
             alarmConfig["shouldAlarmRing"] = false
             alarmConfig["isSharedAlarm"] = false
+            alarmConfig["alarmID"] = ""
         }
 
         methodChannel3.setMethodCallHandler { call, result ->
@@ -631,7 +635,8 @@ class MainActivity : FlutterActivity() {
         isWeather: Int,
         weatherTypesJson: String,
         weatherConditionType: Int,
-        isShared: Boolean
+        isShared: Boolean,
+        alarmID: String = ""
     ) {
         val triggerAtMillis = System.currentTimeMillis() + intervalToAlarm
         val alarmType = if (isShared) "shared" else "local"
@@ -651,6 +656,9 @@ class MainActivity : FlutterActivity() {
             putExtra("weatherConditionType", weatherConditionType)
             if (isShared) {
                 putExtra("isSharedAlarm", true)
+            }
+            if (alarmID.isNotEmpty()) {
+                putExtra("alarmID", alarmID)
             }
         }
         
@@ -752,8 +760,9 @@ class MainActivity : FlutterActivity() {
             val weatherTypes = nextAlarm["weatherTypes"] as String
             val weatherConditionType = nextAlarm["weatherConditionType"] as? Int ?: 2
             val isShared = nextAlarm["isSharedAlarm"] as Boolean
+            val alarmID = nextAlarm["alarmID"] as? String ?: ""
             
-            Log.d("MainActivity", "Scheduling next alarm: isShared=$isShared, interval=$intervalToAlarm")
+            Log.d("MainActivity", "Scheduling next alarm: isShared=$isShared, interval=$intervalToAlarm, alarmID=$alarmID")
             
             scheduleAlarmInternal(
                 intervalToAlarm,
@@ -764,7 +773,8 @@ class MainActivity : FlutterActivity() {
                 isWeather,
                 weatherTypes,
                 weatherConditionType,
-                isShared
+                isShared,
+                alarmID
             )
             
             Log.d("MainActivity", "Successfully scheduled ${if (isShared) "shared" else "local"} alarm")

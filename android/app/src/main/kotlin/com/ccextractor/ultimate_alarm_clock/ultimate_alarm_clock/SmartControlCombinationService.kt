@@ -232,6 +232,9 @@ class SmartControlCombinationService : Service() {
             putExtra("initialRoute", "/")
             putExtra("alarmRing", "true")
             putExtra("isAlarm", "true")
+            if (alarmID.isNotEmpty()) {
+                putExtra("alarmID", alarmID)
+            }
             putExtra("isSharedAlarm", isSharedAlarm)
         }
         

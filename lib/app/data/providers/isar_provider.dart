@@ -447,12 +447,28 @@ class IsarDb {
 
   static Future<AlarmModel> getLatestAlarm(
     AlarmModel alarmRecord,
-    bool wantNextAlarm,
-  ) async {
+    bool wantNextAlarm, {
+    String? triggeredAlarmId,
+    DateTime? now,
+  }) async {
     final isarProvider = IsarDb();
     final db = await isarProvider.db;
     final currentProfile = await storage.readProfile();
-    final currentTime = DateTime.now();
+    final currentTime = now ?? DateTime.now();
+
+    if (!wantNextAlarm &&
+        triggeredAlarmId != null &&
+        triggeredAlarmId.isNotEmpty) {
+      final triggeredAlarm = await db.alarmModels
+          .filter()
+          .alarmIDEqualTo(triggeredAlarmId)
+          .findFirst();
+      if (triggeredAlarm != null &&
+          triggeredAlarm.isEnabled &&
+          !triggeredAlarm.isSharedAlarmEnabled) {
+        return triggeredAlarm;
+      }
+    }
 
     List<AlarmModel> alarms = await db.alarmModels
         .where()
@@ -464,28 +480,13 @@ class IsarDb {
         .profileEqualTo(currentProfile)
         .findAll();
 
-    if (alarms.isEmpty) {
-      alarmRecord.minutesSinceMidnight = -1;
-      return alarmRecord;
-    } else {
-      // Get the closest alarm to the current time
-      AlarmModel closestAlarm = alarms.reduce((a, b) {
-        final aTimeUntilNextAlarm = Utils.getMinutesUntilNextOccurrence(
-          a,
-          now: currentTime,
-          treatCurrentMinuteAsPassed: wantNextAlarm,
-        );
-        final bTimeUntilNextAlarm = Utils.getMinutesUntilNextOccurrence(
-          b,
-          now: currentTime,
-          treatCurrentMinuteAsPassed: wantNextAlarm,
-        );
-
-        return aTimeUntilNextAlarm < bTimeUntilNextAlarm ? a : b;
-      });
-
-      return closestAlarm;
-    }
+    return Utils.selectLatestAlarm(
+      alarms,
+      alarmRecord,
+      wantNextAlarm: wantNextAlarm,
+      triggeredAlarmId: triggeredAlarmId,
+      now: currentTime,
+    );
   }
 
   static Future<void> updateAlarm(AlarmModel alarmRecord) async {

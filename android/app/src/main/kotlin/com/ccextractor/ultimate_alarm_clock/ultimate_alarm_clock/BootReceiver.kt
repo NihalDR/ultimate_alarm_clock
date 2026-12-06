@@ -49,7 +49,7 @@ class BootReceiver : BroadcastReceiver() {
                         nextLocalAlarm["weatherTypes"] as String,
                         nextLocalAlarm["weatherConditionType"] as? Int ?: 2,
                         false,
-                        ""
+                        nextLocalAlarm["alarmID"] as? String ?: ""
                     )
                     Log.d("BootReceiver", "✅ Rescheduled local alarm after boot")
                     logdbHelper.insertLog(

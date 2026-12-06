@@ -288,58 +288,65 @@ class FirestoreDb {
   static Future<AlarmModel> getLatestAlarm(
     UserModel? user,
     AlarmModel alarmRecord,
-    bool wantNextAlarm,
-  ) async {
+    bool wantNextAlarm, {
+    String? triggeredAlarmId,
+    DateTime? now,
+  }) async {
     if (user == null) {
       alarmRecord.minutesSinceMidnight = -1;
       return alarmRecord;
     }
 
-    final currentTime = DateTime.now();
+    final currentTime = now ?? DateTime.now();
 
-    late List<AlarmModel> alarms = [];
-
-    
     QuerySnapshot snapshotSharedAlarms = await _firebaseFirestore
         .collection('sharedAlarms')
         .where('isEnabled', isEqualTo: true)
-        .where(      
-        Filter.or(
-        Filter('sharedUserIds', arrayContains:  user.id),
-        Filter('ownerId', isEqualTo: user.id),
-      ),)
+        .where(
+          Filter.or(
+            Filter('sharedUserIds', arrayContains: user.id),
+            Filter('ownerId', isEqualTo: user.id),
+          ),
+        )
         .get();
 
-    final sharedAlarms = snapshotSharedAlarms.docs.map((DocumentSnapshot document) {
+    final alarms = snapshotSharedAlarms.docs.map((DocumentSnapshot document) {
       return AlarmModel.fromDocumentSnapshot(
         documentSnapshot: document,
         user: user,
       );
     }).toList();
-    
-    alarms.addAll(sharedAlarms);
 
-    if (alarms.isEmpty) {
-      alarmRecord.minutesSinceMidnight = -1;
-      return alarmRecord;
-    } else {
-      // Get the closest alarm to the current time
-      AlarmModel closestAlarm = alarms.reduce((a, b) {
-        final aTimeUntilNextAlarm = Utils.getMinutesUntilNextOccurrence(
-          a,
-          now: currentTime,
-          treatCurrentMinuteAsPassed: wantNextAlarm,
+    if (!wantNextAlarm &&
+        triggeredAlarmId != null &&
+        triggeredAlarmId.isNotEmpty &&
+        !alarms.any(
+          (alarm) =>
+              alarm.alarmID == triggeredAlarmId ||
+              alarm.firestoreId == triggeredAlarmId,
+        )) {
+      final doc = await _firebaseFirestore
+          .collection('sharedAlarms')
+          .doc(triggeredAlarmId)
+          .get();
+      if (doc.exists) {
+        final triggeredAlarm = AlarmModel.fromDocumentSnapshot(
+          documentSnapshot: doc,
+          user: user,
         );
-        final bTimeUntilNextAlarm = Utils.getMinutesUntilNextOccurrence(
-          b,
-          now: currentTime,
-          treatCurrentMinuteAsPassed: wantNextAlarm,
-        );
-
-        return aTimeUntilNextAlarm < bTimeUntilNextAlarm ? a : b;
-      });
-      return closestAlarm;
+        if (triggeredAlarm.isEnabled) {
+          return triggeredAlarm;
+        }
+      }
     }
+
+    return Utils.selectLatestAlarm(
+      alarms,
+      alarmRecord,
+      wantNextAlarm: wantNextAlarm,
+      triggeredAlarmId: triggeredAlarmId,
+      now: currentTime,
+    );
   }
 
   static updateAlarm(String? userId, AlarmModel alarmRecord) async {

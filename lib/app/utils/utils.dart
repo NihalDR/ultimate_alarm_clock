@@ -493,59 +493,73 @@ class Utils {
     }
   }
 
+  /// Returns the number of minutes until [alarm] next rings relative to [now].
+  ///
+  /// When [treatCurrentMinuteAsPassed] is `true`, an alarm matching the current
+  /// minute is deferred to its next occurrence instead of returning `0`.
+  static int getMinutesUntilNextOccurrence(
+    AlarmModel alarm, {
+    DateTime? now,
+    bool treatCurrentMinuteAsPassed = false,
+  }) {
+    final currentTime = now ?? DateTime.now();
+    final referenceMinutes =
+        currentTime.hour * 60 +
+        currentTime.minute +
+        (treatCurrentMinuteAsPassed ? 1 : 0);
+
+    // One-time or daily alarm
+    if (alarm.days.isEmpty ||
+        alarm.days.every((day) => !day) ||
+        alarm.days.every((day) => day)) {
+      final diff = alarm.minutesSinceMidnight - referenceMinutes;
+      return diff < 0 ? diff + Duration.minutesPerDay : diff;
+    }
+
+    final currentDay = currentTime.weekday - 1; // Monday is 0
+    final dayCount = alarm.days.length;
+
+    // Walk from today through the same weekday next week so an alarm that has
+    // already passed today advances to its next enabled repeat day.
+    for (int i = 0; i <= dayCount; i++) {
+      final dayIndex = (currentDay + i) % dayCount;
+      if (alarm.days[dayIndex]) {
+        final candidate =
+            i * Duration.minutesPerDay +
+            (alarm.minutesSinceMidnight - referenceMinutes);
+        if (candidate >= 0) {
+          return candidate;
+        }
+      }
+    }
+
+    return Duration.minutesPerDay;
+  }
+
   static AlarmModel getFirstScheduledAlarm(
     AlarmModel alarm1,
-    AlarmModel alarm2,
-  ) {
+    AlarmModel alarm2, {
+    DateTime? now,
+  }) {
+    final alarm1HasTime = alarm1.minutesSinceMidnight >= 0;
+    final alarm2HasTime = alarm2.minutesSinceMidnight >= 0;
+    if (alarm1HasTime != alarm2HasTime) {
+      return alarm1HasTime ? alarm1 : alarm2;
+    }
+    if (!alarm1HasTime && !alarm2HasTime) {
+      return alarm1;
+    }
+
     // Compare the isEnabled property for each alarm
     if (alarm1.isEnabled != alarm2.isEnabled) {
       return alarm1.isEnabled ? alarm1 : alarm2;
     }
 
-    // Get the current time
-    final now = DateTime.now();
-    final currentTimeInMinutes = now.hour * 60 + now.minute;
-    final currentDay = now.weekday - 1; // Monday is 0
-
-    num timeUntilNextOccurrence(AlarmModel alarm) {
-      // Check if the alarm is a one-time alarm
-      if (alarm.days.every((day) => !day)) {
-        int timeUntilNextAlarm =
-            alarm.minutesSinceMidnight - currentTimeInMinutes;
-        if (timeUntilNextAlarm < 0) {
-          // Schedule the alarm for the next day
-          timeUntilNextAlarm += 24 * 60;
-        }
-        return timeUntilNextAlarm;
-      }
-
-      // Check if the alarm repeats every day
-      if (alarm.days.every((day) => day)) {
-        int timeUntilNextAlarm =
-            alarm.minutesSinceMidnight - currentTimeInMinutes;
-        return timeUntilNextAlarm < 0
-            ? timeUntilNextAlarm + 24 * 60
-            : timeUntilNextAlarm;
-      }
-
-      // Calculate the time until the next occurrence for repeatable alarms
-      int dayDifference =
-          alarm.days.indexWhere((day) => day, currentDay) - currentDay;
-      if (dayDifference < 0) {
-        dayDifference += 7;
-      }
-      int timeUntilNextDay = dayDifference * 24 * 60;
-      int timeUntilNextAlarm =
-          alarm.minutesSinceMidnight - currentTimeInMinutes;
-      if (timeUntilNextAlarm < 0) {
-        timeUntilNextAlarm += 24 * 60;
-        timeUntilNextDay += 24 * 60;
-      }
-      return timeUntilNextDay + timeUntilNextAlarm;
-    }
+    final currentTime = now ?? DateTime.now();
 
     // Compare the time until the next occurrence for each alarm
-    return timeUntilNextOccurrence(alarm1) < timeUntilNextOccurrence(alarm2)
+    return getMinutesUntilNextOccurrence(alarm1, now: currentTime) <
+            getMinutesUntilNextOccurrence(alarm2, now: currentTime)
         ? alarm1
         : alarm2;
   }

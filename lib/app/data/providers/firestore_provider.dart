@@ -295,22 +295,7 @@ class FirestoreDb {
       return alarmRecord;
     }
 
-    int nowInMinutes = 0;
-    if (wantNextAlarm == true) {
-      nowInMinutes = Utils.timeOfDayToInt(
-        TimeOfDay(
-          hour: TimeOfDay.now().hour,
-          minute: TimeOfDay.now().minute + 1,
-        ),
-      );
-    } else {
-      nowInMinutes = Utils.timeOfDayToInt(
-        TimeOfDay(
-          hour: TimeOfDay.now().hour,
-          minute: TimeOfDay.now().minute,
-        ),
-      );
-    }
+    final currentTime = DateTime.now();
 
     late List<AlarmModel> alarms = [];
 
@@ -340,44 +325,16 @@ class FirestoreDb {
     } else {
       // Get the closest alarm to the current time
       AlarmModel closestAlarm = alarms.reduce((a, b) {
-        int aTimeUntilNextAlarm = a.minutesSinceMidnight - nowInMinutes;
-        int bTimeUntilNextAlarm = b.minutesSinceMidnight - nowInMinutes;
-
-        // Check if alarm repeats on any day
-        bool aRepeats = a.days.any((day) => day);
-        bool bRepeats = b.days.any((day) => day);
-
-        // If alarm is one-time and has already passed, set time until
-        // next alarm to next day
-        if (!aRepeats && aTimeUntilNextAlarm < 0) {
-          aTimeUntilNextAlarm += Duration.minutesPerDay;
-        }
-        if (!bRepeats && bTimeUntilNextAlarm < 0) {
-          bTimeUntilNextAlarm += Duration.minutesPerDay;
-        }
-
-        // If alarm repeats on any day, find the next upcoming day
-        if (aRepeats) {
-          int currentDay = DateTime.now().weekday - 1;
-          for (int i = 0; i < a.days.length; i++) {
-            int dayIndex = (currentDay + i) % a.days.length;
-            if (a.days[dayIndex]) {
-              aTimeUntilNextAlarm += i * Duration.minutesPerDay;
-              break;
-            }
-          }
-        }
-
-        if (bRepeats) {
-          int currentDay = DateTime.now().weekday - 1;
-          for (int i = 0; i < b.days.length; i++) {
-            int dayIndex = (currentDay + i) % b.days.length;
-            if (b.days[dayIndex]) {
-              bTimeUntilNextAlarm += i * Duration.minutesPerDay;
-              break;
-            }
-          }
-        }
+        final aTimeUntilNextAlarm = Utils.getMinutesUntilNextOccurrence(
+          a,
+          now: currentTime,
+          treatCurrentMinuteAsPassed: wantNextAlarm,
+        );
+        final bTimeUntilNextAlarm = Utils.getMinutesUntilNextOccurrence(
+          b,
+          now: currentTime,
+          treatCurrentMinuteAsPassed: wantNextAlarm,
+        );
 
         return aTimeUntilNextAlarm < bTimeUntilNextAlarm ? a : b;
       });

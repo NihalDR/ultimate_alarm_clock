@@ -239,6 +239,7 @@ class HomeController extends GetxController {
             return dateTimeA.compareTo(dateTimeB);
           });
         } else {
+          final currentTime = DateTime.now();
           alarms.sort((a, b) {
             // First sort by isEnabled
             if (a.isEnabled != b.isEnabled) {
@@ -246,49 +247,16 @@ class HomeController extends GetxController {
             }
 
             // Then sort by upcoming time
-            int aUpcomingTime = a.minutesSinceMidnight;
-            int bUpcomingTime = b.minutesSinceMidnight;
-
-            // Check if alarm repeats on any day
-            bool aRepeats = a.days.any((day) => day);
-            bool bRepeats = b.days.any((day) => day);
-
-            // If alarm repeats on any day, find the next up+coming day
-            if (aRepeats) {
-              int currentDay = DateTime.now().weekday - 1;
-              for (int i = 0; i < a.days.length; i++) {
-                int dayIndex = (currentDay + i) % a.days.length;
-                if (a.days[dayIndex]) {
-                  aUpcomingTime += i * Duration.minutesPerDay;
-                  break;
-                }
-              }
-            } else {
-              // If alarm is one-time and has already passed, set upcoming time
-              // to next day
-              if (aUpcomingTime <=
-                  DateTime.now().hour * 60 + DateTime.now().minute) {
-                aUpcomingTime += Duration.minutesPerDay;
-              }
-            }
-
-            if (bRepeats) {
-              int currentDay = DateTime.now().weekday - 1;
-              for (int i = 0; i < b.days.length; i++) {
-                int dayIndex = (currentDay + i) % b.days.length;
-                if (b.days[dayIndex]) {
-                  bUpcomingTime += i * Duration.minutesPerDay;
-                  break;
-                }
-              }
-            } else {
-              // If alarm is one-time and has already passed, set upcoming time
-              // to next day
-              if (bUpcomingTime <=
-                  DateTime.now().hour * 60 + DateTime.now().minute) {
-                bUpcomingTime += Duration.minutesPerDay;
-              }
-            }
+            final aUpcomingTime = Utils.getMinutesUntilNextOccurrence(
+              a,
+              now: currentTime,
+              treatCurrentMinuteAsPassed: true,
+            );
+            final bUpcomingTime = Utils.getMinutesUntilNextOccurrence(
+              b,
+              now: currentTime,
+              treatCurrentMinuteAsPassed: true,
+            );
 
             return aUpcomingTime.compareTo(bUpcomingTime);
           });
@@ -332,6 +300,7 @@ class HomeController extends GetxController {
             return dateTimeA.compareTo(dateTimeB);
           });
         } else {
+          final currentTime = DateTime.now();
           alarms.sort((a, b) {
             // First sort by isEnabled
             if (a.isEnabled != b.isEnabled) {
@@ -339,49 +308,16 @@ class HomeController extends GetxController {
             }
 
             // Then sort by upcoming time
-            int aUpcomingTime = a.minutesSinceMidnight;
-            int bUpcomingTime = b.minutesSinceMidnight;
-
-            // Check if alarm repeats on any day
-            bool aRepeats = a.days.any((day) => day);
-            bool bRepeats = b.days.any((day) => day);
-
-            // If alarm repeats on any day, find the next upcoming day
-            if (aRepeats) {
-              int currentDay = DateTime.now().weekday - 1;
-              for (int i = 0; i < a.days.length; i++) {
-                int dayIndex = (currentDay + i) % a.days.length;
-                if (a.days[dayIndex]) {
-                  aUpcomingTime += i * Duration.minutesPerDay;
-                  break;
-                }
-              }
-            } else {
-              // If alarm is one-time and has already passed, set upcoming time
-              // to next day
-              if (aUpcomingTime <=
-                  DateTime.now().hour * 60 + DateTime.now().minute) {
-                aUpcomingTime += Duration.minutesPerDay;
-              }
-            }
-
-            if (bRepeats) {
-              int currentDay = DateTime.now().weekday - 1;
-              for (int i = 0; i < b.days.length; i++) {
-                int dayIndex = (currentDay + i) % b.days.length;
-                if (b.days[dayIndex]) {
-                  bUpcomingTime += i * Duration.minutesPerDay;
-                  break;
-                }
-              }
-            } else {
-              // If alarm is one-time and has already passed, set upcoming time
-              // to next day
-              if (bUpcomingTime <=
-                  DateTime.now().hour * 60 + DateTime.now().minute) {
-                bUpcomingTime += Duration.minutesPerDay;
-              }
-            }
+            final aUpcomingTime = Utils.getMinutesUntilNextOccurrence(
+              a,
+              now: currentTime,
+              treatCurrentMinuteAsPassed: true,
+            );
+            final bUpcomingTime = Utils.getMinutesUntilNextOccurrence(
+              b,
+              now: currentTime,
+              treatCurrentMinuteAsPassed: true,
+            );
 
             return aUpcomingTime.compareTo(bUpcomingTime);
           });

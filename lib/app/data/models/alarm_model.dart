@@ -4,7 +4,6 @@ import 'package:cloud_firestore/cloud_firestore.dart' as firestore;
 
 import 'package:isar/isar.dart';
 import 'package:ultimate_alarm_clock/app/data/models/user_model.dart';
-import 'package:ultimate_alarm_clock/app/utils/utils.dart';
 
 part 'alarm_model.g.dart';
 
@@ -149,12 +148,12 @@ class AlarmModel {
     offsetDetails = _asOffsetDetailsList(data['offsetDetails']);
 
     if (isSharedAlarmEnabled && user != null) {
-      final baseAlarmTime = _asString(data['alarmTime'], '00:00');
+      final baseAlarmTime = _nonEmptyAlarmTime(data['alarmTime']);
       mainAlarmTime = _asString(data['mainAlarmTime'], baseAlarmTime);
       alarmTime = baseAlarmTime;
-      minutesSinceMidnight = _asInt(
+      minutesSinceMidnight = _safeMinutesSinceMidnight(
         data['minutesSinceMidnight'],
-        Utils.timeOfDayToInt(Utils.stringToTimeOfDay(baseAlarmTime)),
+        baseAlarmTime,
       );
 
       if (offsetDetails != null) {
@@ -169,18 +168,23 @@ class AlarmModel {
             userOffset['offsettedTime'],
             baseAlarmTime,
           );
-          final effectiveTime =
-              offsetDuration != 0 ? offsettedTime : baseAlarmTime;
+          final effectiveTime = _nonEmptyAlarmTime(
+            offsetDuration != 0 ? offsettedTime : baseAlarmTime,
+          );
 
           alarmTime = effectiveTime;
-          minutesSinceMidnight = Utils.timeOfDayToInt(
-            Utils.stringToTimeOfDay(effectiveTime),
+          minutesSinceMidnight = _safeMinutesSinceMidnight(
+            null,
+            effectiveTime,
           );
         }
       }
     } else {
-      alarmTime = _asString(data['alarmTime'], '00:00');
-      minutesSinceMidnight = _asInt(data['minutesSinceMidnight'], 0);
+      alarmTime = _nonEmptyAlarmTime(data['alarmTime']);
+      minutesSinceMidnight = _safeMinutesSinceMidnight(
+        data['minutesSinceMidnight'],
+        alarmTime,
+      );
       mainAlarmTime = data['mainAlarmTime'] != null
           ? _asString(data['mainAlarmTime'], alarmTime)
           : null;
@@ -384,8 +388,11 @@ class AlarmModel {
     maxSnoozeCount = _asInt(data['maxSnoozeCount'], 3);
     gradient = _asInt(data['gradient'], 0);
     isSharedAlarmEnabled = _asBool(data['isSharedAlarmEnabled'], false);
-    minutesSinceMidnight = _asInt(data['minutesSinceMidnight'], 0);
-    alarmTime = _asString(data['alarmTime'], '00:00');
+    alarmTime = _nonEmptyAlarmTime(data['alarmTime']);
+    minutesSinceMidnight = _safeMinutesSinceMidnight(
+      data['minutesSinceMidnight'],
+      alarmTime,
+    );
     mainAlarmTime = data['mainAlarmTime'] != null
         ? _asString(data['mainAlarmTime'], alarmTime)
         : (isSharedAlarmEnabled ? alarmTime : null);
@@ -564,6 +571,30 @@ class AlarmModel {
   static String _asString(dynamic value, String fallback) {
     if (value is String) return value;
     return fallback;
+  }
+
+  static String _nonEmptyAlarmTime(dynamic value) {
+    final candidate = _asString(value, '00:00').trim();
+    return candidate.isEmpty ? '00:00' : candidate;
+  }
+
+  static int _safeMinutesSinceMidnight(dynamic value, String alarmTime) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    final parts = alarmTime.split(':');
+    if (parts.length == 2) {
+      final hour = int.tryParse(parts[0].trim());
+      final minute = int.tryParse(parts[1].trim());
+      if (hour != null &&
+          minute != null &&
+          hour >= 0 &&
+          hour < 24 &&
+          minute >= 0 &&
+          minute < 60) {
+        return hour * 60 + minute;
+      }
+    }
+    return 0;
   }
 
   static List<String> _asStringList(dynamic value) {

@@ -380,21 +380,26 @@ class AddOrUpdateAlarmController extends GetxController {
     }
   }
 
-  void updateAlarmTimeForTimezone() {
-    if (isTimezoneEnabled.value && selectedTimezoneId.value.isNotEmpty) {
-      // Update the alarm time display using timezone-aware time
-      final timezoneAwareTime = getTimezoneAwareAlarmTime();
-      timeToAlarm.value = Utils.timeUntilAlarm(
-        TimeOfDay.fromDateTime(timezoneAwareTime), 
-        repeatDays,
-      );
+  void _refreshTimeToAlarm({DateTime? time, DateTime? date}) {
+    final DateTime effectiveTime;
+    if (time != null) {
+      effectiveTime = time;
+    } else if (isTimezoneEnabled.value && selectedTimezoneId.value.isNotEmpty) {
+      effectiveTime = getTimezoneAwareAlarmTime();
     } else {
-      // Use regular time calculation
-      timeToAlarm.value = Utils.timeUntilAlarm(
-        TimeOfDay.fromDateTime(selectedTime.value), 
-        repeatDays,
-      );
+      effectiveTime = selectedTime.value;
     }
+
+    timeToAlarm.value = Utils.timeUntilAlarm(
+      TimeOfDay.fromDateTime(effectiveTime),
+      repeatDays,
+      date ?? selectedDate.value,
+      isFutureDate.value,
+    );
+  }
+
+  void updateAlarmTimeForTimezone() {
+    _refreshTimeToAlarm();
   }
 
   String getFormattedTimezoneTime() {
@@ -1094,9 +1099,20 @@ class AddOrUpdateAlarmController extends GetxController {
     });
 
     if (Get.arguments != null || homeController.isProfile.value) {
-      selectedDate.value = Utils.stringToDate(alarmRecord.value.alarmDate);
-      isFutureDate.value =
-          selectedDate.value.difference(DateTime.now()).inHours > 0;
+      final parsedAlarmDate = Utils.tryParseAlarmDate(
+        alarmRecord.value.alarmDate,
+      );
+      selectedDate.value = parsedAlarmDate ?? DateTime.now();
+      final now = DateTime.now();
+      final todayOnly = DateTime(now.year, now.month, now.day);
+      final selectedOnly = DateTime(
+        selectedDate.value.year,
+        selectedDate.value.month,
+        selectedDate.value.day,
+      );
+      isFutureDate.value = selectedOnly.isAfter(todayOnly) ||
+          (alarmRecord.value.ringOn &&
+              selectedOnly.isAtSameMomentAs(todayOnly));
       isGuardian.value = alarmRecord.value.isGuardian;
       guardian.value = alarmRecord.value.guardian;
       guardianTimer.value = alarmRecord.value.guardianTimer;
@@ -1147,16 +1163,11 @@ class AddOrUpdateAlarmController extends GetxController {
           meridiemIndex.value = 0;
         }
       }
-      // Shows the "Rings in" time
-      timeToAlarm.value = Utils.timeUntilAlarm(
-        TimeOfDay.fromDateTime(selectedTime.value),
-        repeatDays,
-        selectedDate.value,
-      );
-
       repeatDays.value = alarmRecord.value.days;
       // Shows the selected days in UI
       daysRepeating.value = Utils.getRepeatDays(repeatDays);
+      // Shows the "Rings in" time
+      _refreshTimeToAlarm(time: selectedTime.value);
 
       // Setting the old values for all the auto dismissal
       isActivityenabled.value = alarmRecord.value.isActivityEnabled;
@@ -1284,11 +1295,7 @@ class AddOrUpdateAlarmController extends GetxController {
       }
     }
 
-    timeToAlarm.value = Utils.timeUntilAlarm(
-      TimeOfDay.fromDateTime(selectedTime.value),
-      repeatDays,
-      selectedDate.value
-    );
+    _refreshTimeToAlarm();
 
     // store initial values of the variables
     initialValues.addAll({
@@ -1341,21 +1348,20 @@ class AddOrUpdateAlarmController extends GetxController {
     // Updating UI to show time to alarm
     selectedTime.listen((time) {
       debugPrint('CHANGED CHANGED CHANGED CHANGED');
-      timeToAlarm.value =
-          Utils.timeUntilAlarm(TimeOfDay.fromDateTime(time), repeatDays, selectedDate.value);
+      _refreshTimeToAlarm();
       _compareAndSetChange('selectedTime', time);
     });
-    
+
     selectedDate.listen((date) {
       debugPrint('CHANGED CHANGED CHANGED CHANGED');
-      timeToAlarm.value =
-          Utils.timeUntilAlarm(TimeOfDay.fromDateTime(selectedTime.value), repeatDays, date);
+      _refreshTimeToAlarm(date: date);
       _compareAndSetChange('selectedTime', date);
     });
 
     //Updating UI to show repeated days
     repeatDays.listen((days) {
       daysRepeating.value = Utils.getRepeatDays(days);
+      _refreshTimeToAlarm();
       _compareAndSetChange('daysRepeating', daysRepeating.value);
     });
 
@@ -1733,20 +1739,20 @@ class AddOrUpdateAlarmController extends GetxController {
   }
 
   datePicker(BuildContext context) async {
-    selectedDate.value = (await showDatePicker(
+    final pickedDate = (await showDatePicker(
           builder: (BuildContext context, Widget? child) {
             return Theme(
               data: themeController.currentTheme.value == ThemeMode.light
                   ? ThemeData.light().copyWith(
-                colorScheme: const ColorScheme.light(
-                  primary: kprimaryColor,
-                ),
-              )
+                      colorScheme: const ColorScheme.light(
+                        primary: kprimaryColor,
+                      ),
+                    )
                   : ThemeData.dark().copyWith(
-                colorScheme: const ColorScheme.dark(
-                  primary: kprimaryColor,
-                ),
-              ),
+                      colorScheme: const ColorScheme.dark(
+                        primary: kprimaryColor,
+                      ),
+                    ),
               child: child!,
             );
           },
@@ -1756,18 +1762,24 @@ class AddOrUpdateAlarmController extends GetxController {
           lastDate: DateTime.now().add(const Duration(days: 355)),
         )) ??
         DateTime.now();
-    isFutureDate.value =
-        selectedDate.value.difference(DateTime.now()).inHours > 0;
+    final now = DateTime.now();
+    final todayOnly = DateTime(now.year, now.month, now.day);
+    final pickedOnly = DateTime(
+      pickedDate.year,
+      pickedDate.month,
+      pickedDate.day,
+    );
+    isFutureDate.value = pickedOnly.isAfter(todayOnly);
+    selectedDate.value = pickedDate;
   }
 
   void showToast({
     required AlarmModel alarmRecord,
   }) {
     try {
-      String timeToAlarm = Utils.timeUntilAlarm(
-        Utils.stringToTimeOfDay(alarmRecord.alarmTime),
-        alarmRecord.days,
-        Utils.stringToDate(alarmRecord.alarmDate),
+      String timeToAlarm = Utils.timeUntilNextOccurrence(
+        alarmRecord,
+        treatCurrentMinuteAsPassed: true,
       );
 
       Fluttertoast.showToast(

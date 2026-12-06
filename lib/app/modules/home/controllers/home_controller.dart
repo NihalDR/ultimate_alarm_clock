@@ -228,41 +228,7 @@ class HomeController extends GetxController {
           debugPrint('   - Alarm ${i + 1}: ${alarms[i].alarmTime} (${alarms[i].isSharedAlarmEnabled ? 'Shared' : 'Local'})');
         }
 
-        if (isSortedAlarmListEnabled.value) {
-          alarms.sort((a, b) {
-            final String timeA = a.alarmTime;
-            final String timeB = b.alarmTime;
-
-            // Convert the alarm time strings to DateTime objects for comparison
-            DateTime dateTimeA = DateFormat('HH:mm').parse(timeA);
-            DateTime dateTimeB = DateFormat('HH:mm').parse(timeB);
-
-            // Compare the DateTime objects to sort in ascending order
-            return dateTimeA.compareTo(dateTimeB);
-          });
-        } else {
-          final currentTime = DateTime.now();
-          alarms.sort((a, b) {
-            // First sort by isEnabled
-            if (a.isEnabled != b.isEnabled) {
-              return a.isEnabled ? -1 : 1;
-            }
-
-            // Then sort by upcoming time
-            final aUpcomingTime = Utils.getMinutesUntilNextOccurrence(
-              a,
-              now: currentTime,
-              treatCurrentMinuteAsPassed: true,
-            );
-            final bUpcomingTime = Utils.getMinutesUntilNextOccurrence(
-              b,
-              now: currentTime,
-              treatCurrentMinuteAsPassed: true,
-            );
-
-            return aUpcomingTime.compareTo(bUpcomingTime);
-          });
-        }
+        _sortAlarms(alarms);
 
         return alarms;
       },
@@ -289,46 +255,42 @@ class HomeController extends GetxController {
           debugPrint('   - Alarm ${i + 1}: ${alarms[i].alarmTime} (Local)');
         }
 
-        if (isSortedAlarmListEnabled.value) {
-          alarms.sort((a, b) {
-            final String timeA = a.alarmTime;
-            final String timeB = b.alarmTime;
-
-            // Convert the alarm time strings to DateTime objects for comparison
-            DateTime dateTimeA = DateFormat('HH:mm').parse(timeA);
-            DateTime dateTimeB = DateFormat('HH:mm').parse(timeB);
-
-            // Compare the DateTime objects to sort in ascending order
-            return dateTimeA.compareTo(dateTimeB);
-          });
-        } else {
-          final currentTime = DateTime.now();
-          alarms.sort((a, b) {
-            // First sort by isEnabled
-            if (a.isEnabled != b.isEnabled) {
-              return a.isEnabled ? -1 : 1;
-            }
-
-            // Then sort by upcoming time
-            final aUpcomingTime = Utils.getMinutesUntilNextOccurrence(
-              a,
-              now: currentTime,
-              treatCurrentMinuteAsPassed: true,
-            );
-            final bUpcomingTime = Utils.getMinutesUntilNextOccurrence(
-              b,
-              now: currentTime,
-              treatCurrentMinuteAsPassed: true,
-            );
-
-            return aUpcomingTime.compareTo(bUpcomingTime);
-          });
-        }
+        _sortAlarms(alarms);
 
         return alarms;
       });
 
       return streamAlarms;
+    }
+  }
+
+  void _sortAlarms(List<AlarmModel> alarms) {
+    if (isSortedAlarmListEnabled.value) {
+      alarms.sort((a, b) {
+        DateTime dateTimeA = DateFormat('HH:mm').parse(a.alarmTime);
+        DateTime dateTimeB = DateFormat('HH:mm').parse(b.alarmTime);
+        return dateTimeA.compareTo(dateTimeB);
+      });
+    } else {
+      final currentTime = DateTime.now();
+      alarms.sort((a, b) {
+        if (a.isEnabled != b.isEnabled) {
+          return a.isEnabled ? -1 : 1;
+        }
+
+        final aUpcomingTime = Utils.getMinutesUntilNextOccurrence(
+          a,
+          now: currentTime,
+          treatCurrentMinuteAsPassed: true,
+        );
+        final bUpcomingTime = Utils.getMinutesUntilNextOccurrence(
+          b,
+          now: currentTime,
+          treatCurrentMinuteAsPassed: true,
+        );
+
+        return aUpcomingTime.compareTo(bUpcomingTime);
+      });
     }
   }
 
@@ -895,28 +857,25 @@ class HomeController extends GetxController {
         }
 
         if (hasValidAlarm && displayAlarm != null) {
-          final hasRepeatDays = displayAlarm.days.any((day) => day);
-          final parsedAlarmDate = (displayAlarm.ringOn || !hasRepeatDays)
-              ? Utils.tryParseAlarmDate(displayAlarm.alarmDate)
-              : null;
-          String timeToAlarm = Utils.timeUntilAlarm(
-            Utils.stringToTimeOfDay(displayAlarm.alarmTime),
-            displayAlarm.days,
-            parsedAlarmDate,
+          final alarmToDisplay = displayAlarm;
+          String timeToAlarm = Utils.timeUntilNextOccurrence(
+            alarmToDisplay,
+            treatCurrentMinuteAsPassed: true,
           );
           alarmTime.value = 'Rings in $timeToAlarm';
-          
+
           // Cancel any existing timer to prevent leaks
           if (_timer.isActive) _timer.cancel();
-          if (_delayTimer != null && _delayTimer!.isActive) _delayTimer!.cancel();
-          
-          // Start a periodic timer that updates every 30 seconds for higher accuracy
+          if (_delayTimer != null && _delayTimer!.isActive) {
+            _delayTimer!.cancel();
+          }
+
+          // Start a periodic timer that updates every 30 seconds for accuracy
           _timer = Timer.periodic(const Duration(seconds: 30), (timer) {
             try {
-              String updatedTimeToAlarm = Utils.timeUntilAlarm(
-                Utils.stringToTimeOfDay(displayAlarm!.alarmTime),
-                displayAlarm.days,
-                parsedAlarmDate,
+              String updatedTimeToAlarm = Utils.timeUntilNextOccurrence(
+                alarmToDisplay,
+                treatCurrentMinuteAsPassed: true,
               );
               alarmTime.value = 'Rings in $updatedTimeToAlarm';
               debugPrint('Updated time-to-alarm: $updatedTimeToAlarm');

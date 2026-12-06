@@ -26,6 +26,22 @@ void main() {
       expect(alarm.smartControlCombinationType, 0);
     });
 
+    test(
+      'fromMap derives minutesSinceMidnight from alarmTime when omitted',
+      () {
+      final alarm = AlarmModel.fromMap({
+        'alarmTime': '07:45',
+      });
+      final emptyTime = AlarmModel.fromMap({
+        'alarmTime': '',
+      });
+
+      expect(alarm.alarmTime, '07:45');
+      expect(alarm.minutesSinceMidnight, 465);
+      expect(emptyTime.alarmTime, '00:00');
+      expect(emptyTime.minutesSinceMidnight, 0);
+    });
+
     test('fromMap converts map-based offsetDetails into list format', () {
       final alarm = AlarmModel.fromMap({
         'alarmTime': '08:00',

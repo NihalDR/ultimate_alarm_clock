@@ -190,19 +190,22 @@ class SplashScreenController extends GetxController {
                 triggeredAlarmId: triggeredAlarmId,
               );
             }
-            // If the alarm is set to NEVER repeat, then it will be chosen as
-            // the next alarm to ring by default as it would ring the next day
-            if (currentlyRingingAlarm.value.days
-                .every((element) => element == false)) {
-              currentlyRingingAlarm.value.isEnabled = false;
+            // If the alarm is set to NEVER repeat, disable it before looking up
+            // the next alarm so it does not get rescheduled as tomorrow's alarm.
+            if (currentlyRingingAlarm.value.minutesSinceMidnight >= 0) {
+              currentlyRingingAlarm.value.isSharedAlarmEnabled = isSharedAlarm;
+              if (currentlyRingingAlarm.value.days
+                  .every((element) => element == false)) {
+                currentlyRingingAlarm.value.isEnabled = false;
 
-              if (currentlyRingingAlarm.value.isSharedAlarmEnabled == false) {
-                IsarDb.updateAlarm(currentlyRingingAlarm.value);
-              } else {
-                FirestoreDb.updateAlarm(
-                  currentlyRingingAlarm.value.ownerId,
-                  currentlyRingingAlarm.value,
-                );
+                if (currentlyRingingAlarm.value.isSharedAlarmEnabled == false) {
+                  await IsarDb.updateAlarm(currentlyRingingAlarm.value);
+                } else {
+                  await FirestoreDb.updateAlarm(
+                    currentlyRingingAlarm.value.ownerId,
+                    currentlyRingingAlarm.value,
+                  );
+                }
               }
             }
 
@@ -215,7 +218,7 @@ class SplashScreenController extends GetxController {
             if (latestAlarm.isEnabled == false || latestAlarm.minutesSinceMidnight < 0) {
               debugPrint('STOPPED IF CONDITION with latest = '
                   '${latestAlarmTimeOfDay.toString()} and ');
-              await alarmChannel.invokeMethod('cancelAllScheduledAlarms');
+              await alarmChannel.invokeMethod('cancelAllAlarms');
             } else {
               final nowDateTime = DateTime.now();
               final nextOccurrence = Utils.getNextOccurrenceDateTime(

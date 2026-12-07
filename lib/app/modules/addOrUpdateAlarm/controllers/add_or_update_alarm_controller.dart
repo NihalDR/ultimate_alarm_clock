@@ -186,6 +186,10 @@ class AddOrUpdateAlarmController extends GetxController {
   final RxList<TimezoneData> filteredTimezoneList = <TimezoneData>[].obs;
   final RxString timezoneSearchQuery = ''.obs;
   final RxString deviceTimezoneId = ''.obs;
+  final RxBool isScheduleReady = true.obs;
+  bool _isApplyingScheduleRestore = false;
+  bool _hasUserEditedSchedule = false;
+  bool _hasUserEditedTimezoneSettings = false;
   
   // Smart Control Combination Variables
   final RxInt smartControlCombinationType = SmartControlCombinationType.and.index.obs;
@@ -250,74 +254,186 @@ class AddOrUpdateAlarmController extends GetxController {
     initTimeTextField();
   }
 
-  // Timezone methods
-  Future<void> initializeTimezone() async {
-    await TimezoneUtils.init();
-    String? platformTimezoneId;
-    try {
-      platformTimezoneId =
-          await homeController.alarmChannel.invokeMethod<String>(
-        'getDeviceTimezone',
-      );
-    } catch (_) {
-      platformTimezoneId = null;
-    }
-    deviceTimezoneId.value = TimezoneUtils.getDeviceTimezoneId(
-      platformTimezoneId: platformTimezoneId,
-    );
-    try {
-      tz.setLocalLocation(tz.getLocation(deviceTimezoneId.value));
-    } catch (_) {}
-    loadTimezones();
-    
-    // Check if this is a new alarm (no arguments) and apply default settings
-    if (Get.arguments == null) {
-      // Apply default timezone settings for new alarms
-      isTimezoneEnabled.value = settingsController.isTimezoneEnabledByDefault.value;
-      if (settingsController.defaultTimezoneId.value.isNotEmpty) {
-        selectedTimezoneId.value = settingsController.defaultTimezoneId.value;
-      } else {
-        selectedTimezoneId.value = deviceTimezoneId.value;
-      }
+  void syncUserOffsetDetails(DateTime effectiveDateTime) {
+    final currentUserId = userModel.value?.id ?? userId.value;
+    if (userModel.value != null && currentUserId.isNotEmpty) {
+      userOffsetDetails.value = {
+        'userId': currentUserId,
+        'offsettedTime': Utils.timeOfDayToString(
+          TimeOfDay.fromDateTime(effectiveDateTime),
+        ),
+        'offsetDuration': offsetDuration.value,
+        'isOffsetBefore': isOffsetBefore.value,
+      };
     } else {
-      // For existing alarms, set device timezone as default if no timezone is selected
-      if (selectedTimezoneId.value.isEmpty && !isTimezoneEnabled.value) {
-        selectedTimezoneId.value = deviceTimezoneId.value;
-      } else if (isTimezoneEnabled.value &&
-          selectedTimezoneId.value.isNotEmpty) {
-        final parsedAlarmDate = Utils.tryParseAlarmDate(
-          alarmRecord.value.alarmDate,
-        );
-        final storedAlarmTime = Utils.stringToTimeOfDay(
-          alarmRecord.value.alarmTime,
-        );
-        final storedMainTime = (alarmRecord.value.mainAlarmTime != null &&
-                alarmRecord.value.mainAlarmTime!.isNotEmpty)
-            ? Utils.stringToTimeOfDay(alarmRecord.value.mainAlarmTime!)
-            : null;
-        final restored = TimezoneUtils.restoreEditorScheduleFromLocal(
-          storedAlarmDate: parsedAlarmDate,
-          storedAlarmTime: storedAlarmTime,
-          storedMainAlarmTime: storedMainTime,
-          isSharedAlarmEnabled: alarmRecord.value.isSharedAlarmEnabled,
-          offsetDuration: offsetDuration.value,
-          isOffsetBefore: isOffsetBefore.value,
-          storedRingOn: alarmRecord.value.ringOn,
-          isTimezoneEnabled: isTimezoneEnabled.value,
-          targetTimezoneId: selectedTimezoneId.value,
-          localTimezoneId: deviceTimezoneId.value,
-        );
-        selectedDate.value = restored.selectedDate;
-        isFutureDate.value = restored.isFutureDate;
-        selectedTime.value = restored.selectedTime;
-        _syncTimePickerDisplay();
-        initialValues['selectedTime'] = selectedTime.value;
-        changedFields['selectedTime'] = false;
-      }
+      userOffsetDetails.value = {};
     }
-    
-    updateTimezoneOffset();
-    _refreshTimeToAlarm();
+
+    if (isSharedAlarmEnabled.value && currentUserId.isNotEmpty) {
+      final updatedList = List<Map>.from(offsetDetails);
+      updatedList.removeWhere(
+        (ele) => ele['userId']?.toString() == currentUserId,
+      );
+      if (userOffsetDetails.isNotEmpty) {
+        updatedList.add(Map<String, dynamic>.from(userOffsetDetails));
+      }
+      offsetDetails.assignAll(updatedList);
+    }
+  }
+
+  void applyStoredScheduleRestoration({
+    required String localTimezoneId,
+    DateTime? now,
+  }) {
+    if (alarmRecord.value.alarmTime.isEmpty) {
+      return;
+    }
+    final parsedAlarmDate = Utils.tryParseAlarmDate(
+      alarmRecord.value.alarmDate,
+    );
+    final storedAlarmTime = Utils.stringToTimeOfDay(
+      alarmRecord.value.alarmTime,
+    );
+    final storedMainTime = (alarmRecord.value.mainAlarmTime != null &&
+            alarmRecord.value.mainAlarmTime!.isNotEmpty)
+        ? Utils.stringToTimeOfDay(alarmRecord.value.mainAlarmTime!)
+        : null;
+    final restored = TimezoneUtils.restoreEditorScheduleFromLocal(
+      storedAlarmDate: parsedAlarmDate,
+      storedAlarmTime: storedAlarmTime,
+      storedMainAlarmTime: storedMainTime,
+      isSharedAlarmEnabled: alarmRecord.value.isSharedAlarmEnabled,
+      offsetDuration: offsetDuration.value,
+      isOffsetBefore: isOffsetBefore.value,
+      storedRingOn: alarmRecord.value.ringOn,
+      isTimezoneEnabled: isTimezoneEnabled.value,
+      targetTimezoneId: selectedTimezoneId.value,
+      localTimezoneId: localTimezoneId,
+      now: now,
+    );
+    _isApplyingScheduleRestore = true;
+    try {
+      selectedDate.value = restored.selectedDate;
+      isFutureDate.value = restored.isFutureDate;
+      selectedTime.value = restored.selectedTime;
+      _syncTimePickerDisplay();
+      initialValues['selectedDate'] = selectedDate.value;
+      initialValues['selectedTime'] = selectedTime.value;
+      changedFields['selectedDate'] = false;
+      changedFields['selectedTime'] = false;
+    } finally {
+      _isApplyingScheduleRestore = false;
+    }
+  }
+
+  void loadSharedScheduleFromAlarm(AlarmModel alarm) {
+    if (!alarm.isSharedAlarmEnabled) {
+      return;
+    }
+    final baseTimeString =
+        (alarm.mainAlarmTime != null && alarm.mainAlarmTime!.isNotEmpty)
+            ? alarm.mainAlarmTime!
+            : alarm.alarmTime;
+    selectedTime.value = Utils.timeOfDayToDateTime(
+      Utils.stringToTimeOfDay(baseTimeString),
+    );
+    mainAlarmTime.value = Utils.timeOfDayToDateTime(
+      Utils.stringToTimeOfDay(baseTimeString),
+    );
+
+    offsetDetails.assignAll(alarm.offsetDetails ?? [{}]);
+
+    final currentUserId = userModel.value?.id ?? userId.value;
+    final memberOffset = TimezoneUtils.extractMemberOffset(
+      alarm.offsetDetails,
+      currentUserId,
+    );
+    if (memberOffset != null) {
+      final matchingEntry = alarm.offsetDetails!.firstWhereOrNull(
+        (entry) => entry['userId']?.toString() == currentUserId,
+      );
+      if (matchingEntry != null) {
+        userOffsetDetails.value = matchingEntry;
+      }
+      offsetDuration.value = memberOffset.offsetDuration;
+      isOffsetBefore.value = memberOffset.isOffsetBefore;
+    }
+  }
+
+  // Timezone methods
+  Future<void> initializeTimezone({bool? isExistingAlarm}) async {
+    final preInitTime = selectedTime.value;
+    final preInitDate = selectedDate.value;
+    final preInitFutureDate = isFutureDate.value;
+    final preInitTimezoneEnabled = isTimezoneEnabled.value;
+    final preInitTimezoneId = selectedTimezoneId.value;
+    final preInitOffsetDuration = offsetDuration.value;
+    final preInitOffsetBefore = isOffsetBefore.value;
+    final preInitRepeatDays = List<bool>.from(repeatDays);
+
+    try {
+      await TimezoneUtils.init();
+      String? platformTimezoneId;
+      try {
+        platformTimezoneId =
+            await homeController.alarmChannel.invokeMethod<String>(
+          'getDeviceTimezone',
+        );
+      } catch (_) {
+        platformTimezoneId = null;
+      }
+      deviceTimezoneId.value = TimezoneUtils.getDeviceTimezoneId(
+        platformTimezoneId: platformTimezoneId,
+      );
+      try {
+        tz.setLocalLocation(tz.getLocation(deviceTimezoneId.value));
+      } catch (_) {}
+      loadTimezones();
+
+      // Check if this is a new alarm (no arguments) and apply default settings
+      final editingExisting = isExistingAlarm ?? (Get.arguments != null);
+      if (!editingExisting) {
+        if (!_hasUserEditedTimezoneSettings &&
+            isTimezoneEnabled.value == preInitTimezoneEnabled &&
+            selectedTimezoneId.value == preInitTimezoneId) {
+          isTimezoneEnabled.value =
+              settingsController.isTimezoneEnabledByDefault.value;
+          if (settingsController.defaultTimezoneId.value.isNotEmpty) {
+            selectedTimezoneId.value = settingsController.defaultTimezoneId.value;
+          } else {
+            selectedTimezoneId.value = deviceTimezoneId.value;
+          }
+        }
+      } else {
+        // For existing alarms, set device timezone as default if no timezone is selected
+        if (selectedTimezoneId.value.isEmpty && !isTimezoneEnabled.value) {
+          if (!_hasUserEditedTimezoneSettings) {
+            selectedTimezoneId.value = deviceTimezoneId.value;
+          }
+        } else if (isTimezoneEnabled.value &&
+            selectedTimezoneId.value.isNotEmpty) {
+          final unchangedSinceInitStart = !_hasUserEditedSchedule &&
+              selectedTime.value == preInitTime &&
+              selectedDate.value == preInitDate &&
+              isFutureDate.value == preInitFutureDate &&
+              isTimezoneEnabled.value == preInitTimezoneEnabled &&
+              selectedTimezoneId.value == preInitTimezoneId &&
+              offsetDuration.value == preInitOffsetDuration &&
+              isOffsetBefore.value == preInitOffsetBefore &&
+              const ListEquality<bool>().equals(repeatDays, preInitRepeatDays);
+          if (unchangedSinceInitStart) {
+            applyStoredScheduleRestoration(
+              localTimezoneId: deviceTimezoneId.value,
+            );
+          }
+        }
+      }
+
+      updateTimezoneOffset();
+      _refreshTimeToAlarm();
+    } finally {
+      isScheduleReady.value = true;
+    }
   }
 
   void loadTimezones() {
@@ -335,6 +451,8 @@ class AddOrUpdateAlarmController extends GetxController {
   }
 
   void toggleTimezone(bool enabled) {
+    _hasUserEditedSchedule = true;
+    _hasUserEditedTimezoneSettings = true;
     isTimezoneEnabled.value = enabled;
     if (!enabled) {
       selectedTimezoneId.value = deviceTimezoneId.value;
@@ -349,6 +467,8 @@ class AddOrUpdateAlarmController extends GetxController {
   }
 
   void selectTimezone(String timezoneId) {
+    _hasUserEditedSchedule = true;
+    _hasUserEditedTimezoneSettings = true;
     selectedTimezoneId.value = timezoneId;
     updateTimezoneOffset();
     convertLocalTimeToTargetTimezone();
@@ -1140,6 +1260,10 @@ class AddOrUpdateAlarmController extends GetxController {
 
     if (Get.arguments != null) {
       alarmRecord.value = Get.arguments;
+      if (alarmRecord.value.isTimezoneEnabled &&
+          alarmRecord.value.timezoneId.isNotEmpty) {
+        isScheduleReady.value = false;
+      }
     }
 
     userModel.value = homeController.userModel.value;
@@ -1307,24 +1431,11 @@ class AddOrUpdateAlarmController extends GetxController {
       isSharedAlarmEnabled.value = alarmRecord.value.isSharedAlarmEnabled;
 
       if (isSharedAlarmEnabled.value) {
-        selectedTime.value = Utils.timeOfDayToDateTime(
-          Utils.stringToTimeOfDay(alarmRecord.value.mainAlarmTime!),
-        );
-
-        mainAlarmTime.value = Utils.timeOfDayToDateTime(
-          Utils.stringToTimeOfDay(alarmRecord.value.mainAlarmTime!),
-          );
-
-        offsetDetails.value = alarmRecord.value.offsetDetails!;
-      
-          final userOffset = alarmRecord.value.offsetDetails!
-      .firstWhereOrNull((entry) => entry['userId'] == userId);
-
-      if (userOffset != null) {
-        userOffsetDetails.value = userOffset;
-        offsetDuration.value = userOffset['offsetDuration'];
-        isOffsetBefore.value = userOffset['isOffsetBefore'];
+        loadSharedScheduleFromAlarm(alarmRecord.value);
       }
+
+      if (!isTimezoneEnabled.value || selectedTimezoneId.value.isEmpty) {
+        applyStoredScheduleRestoration(localTimezoneId: '');
       }
 
       // Set lock only if its not locked
@@ -1362,6 +1473,7 @@ class AddOrUpdateAlarmController extends GetxController {
 
     // store initial values of the variables
     initialValues.addAll({
+      'selectedDate': selectedDate.value,
       'selectedTime': selectedTime.value,
       'daysRepeating': daysRepeating.value,
       'snoozeDuration': snoozeDuration.value,
@@ -1392,37 +1504,43 @@ class AddOrUpdateAlarmController extends GetxController {
 
     addListeners();
 
+    isTimePicker.value = true;
+    initTimeTextField();
+
+    // Start timezone resolution immediately so editor controls unlock promptly
+    initializeTimezone();
+
     if (await SecureStorageProvider().retrieveApiKey(ApiKeys.openWeatherMap) !=
         null) {
       weatherApiKeyExists.value = true;
     }
-
-    // If there's an argument sent, we are in update mode
-
-
-    isTimePicker.value = true;
-    initTimeTextField();
-    
-    // Initialize timezone functionality
-    initializeTimezone();
   }
 
   void addListeners() {
     // Updating UI to show time to alarm
     selectedTime.listen((time) {
       debugPrint('CHANGED CHANGED CHANGED CHANGED');
+      if (!_isApplyingScheduleRestore && time != initialValues['selectedTime']) {
+        _hasUserEditedSchedule = true;
+      }
       _refreshTimeToAlarm();
       _compareAndSetChange('selectedTime', time);
     });
 
     selectedDate.listen((date) {
       debugPrint('CHANGED CHANGED CHANGED CHANGED');
+      if (!_isApplyingScheduleRestore && date != initialValues['selectedDate']) {
+        _hasUserEditedSchedule = true;
+      }
       _refreshTimeToAlarm(date: date);
-      _compareAndSetChange('selectedTime', date);
+      _compareAndSetChange('selectedDate', date);
     });
 
     //Updating UI to show repeated days
     repeatDays.listen((days) {
+      if (!_isApplyingScheduleRestore) {
+        _hasUserEditedSchedule = true;
+      }
       daysRepeating.value = Utils.getRepeatDays(days);
       _refreshTimeToAlarm();
       _compareAndSetChange('daysRepeating', daysRepeating.value);
@@ -1502,6 +1620,16 @@ class AddOrUpdateAlarmController extends GetxController {
     setupListener<WeatherConditionType>(weatherConditionType, 'weatherConditionType');
     setupListener<int>(offsetDuration, 'offsetDuration');
     setupListener<bool>(isOffsetBefore, 'isOffsetBefore');
+    offsetDuration.listen((_) {
+      if (!_isApplyingScheduleRestore) {
+        _hasUserEditedSchedule = true;
+      }
+    });
+    isOffsetBefore.listen((_) {
+      if (!_isApplyingScheduleRestore) {
+        _hasUserEditedSchedule = true;
+      }
+    });
     setupListener<int>(smartControlCombinationType, 'smartControlCombinationType');
   }
 
@@ -1545,7 +1673,7 @@ class AddOrUpdateAlarmController extends GetxController {
     inputMinutesController.dispose();
   }
 
-  AlarmModel updatedAlarmModel() {
+  AlarmModel updatedAlarmModel({DateTime? now}) {
     String ownerId = '';
     String ownerName = '';
 
@@ -1561,8 +1689,9 @@ class AddOrUpdateAlarmController extends GetxController {
     }
 
     
-    final now = DateTime.now();
-    final persistence = resolvePersistenceSchedule(now: now);
+    final currentNow = now ?? DateTime.now();
+    final persistence = resolvePersistenceSchedule(now: currentNow);
+    syncUserOffsetDetails(persistence.effectiveDateTime);
 
     debugPrint('🔔 Creating alarm with maxSnoozeCount: ${maxSnoozeCount.value}');
     return AlarmModel(
@@ -1590,7 +1719,7 @@ class AddOrUpdateAlarmController extends GetxController {
         TimeOfDay.fromDateTime(persistence.baseDateTime),
       ),
       intervalToAlarm: Utils.getMillisecondsToAlarm(
-        now,
+        currentNow,
         persistence.effectiveDateTime,
       ),
       isActivityEnabled: isActivityenabled.value,
@@ -1850,6 +1979,7 @@ class AddOrUpdateAlarmController extends GetxController {
       pickedDate.day,
     );
     final keptSameDate = pickedOnly.isAtSameMomentAs(previousOnly);
+    _hasUserEditedSchedule = true;
     isFutureDate.value = pickedOnly.isAfter(todayOnly) ||
         (keptSameDate && isFutureDate.value);
     selectedDate.value = pickedDate;
@@ -2187,6 +2317,7 @@ class AddOrUpdateAlarmController extends GetxController {
   }
   
   void setTime() {
+    _hasUserEditedSchedule = true;
     selectedTime.value = selectedTime.value;
     toggleIfAtBoundary();
 

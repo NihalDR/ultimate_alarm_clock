@@ -562,7 +562,14 @@ class HomeController extends GetxController {
             debugPrint('   - Is shared: ${updatedAlarm.isSharedAlarmEnabled}');
             
 
-            if (updatedAlarm.isEnabled && updatedAlarm.isSharedAlarmEnabled) {
+            final isDismissedByCurrentUser = currentUserId != null &&
+                FirestoreDb.isDocDismissedByUser(change.doc, currentUserId);
+            final isIgnoredBlocked = isIgnoredSharedAlarmBlocked(updatedAlarm);
+
+            if (!isDismissedByCurrentUser &&
+                !isIgnoredBlocked &&
+                updatedAlarm.isEnabled &&
+                updatedAlarm.isSharedAlarmEnabled) {
               
 
               final now = DateTime.now();
@@ -605,8 +612,15 @@ class HomeController extends GetxController {
                 clearSharedAlarmCache();
               }
             } else {
-              debugPrint('❌ Updated alarm is disabled or not shared, clearing cache');
-              clearSharedAlarmCache();
+              debugPrint('❌ Updated alarm is disabled, dismissed, or not shared, clearing cache');
+              if (!updatedAlarm.isEnabled ||
+                  lastScheduledAlarmId == updatedAlarm.firestoreId) {
+                clearSharedAlarmCache();
+              }
+              if (isDismissedByCurrentUser) {
+                refreshTimer = true;
+                refreshUpcomingAlarms();
+              }
             }
           } catch (e) {
             debugPrint('❌ Error processing shared alarm update: $e');
@@ -650,11 +664,17 @@ class HomeController extends GetxController {
       
       for (DocumentSnapshot doc in sharedAlarmsSnapshot.docs) {
         try {
+          if (FirestoreDb.isDocDismissedByUser(doc, userModel.value!.id)) {
+            continue;
+          }
           AlarmModel alarm = AlarmModel.fromDocumentSnapshot(
             documentSnapshot: doc,
             user: userModel.value!,
           );
-          if (!alarm.isEnabled || alarm.minutesSinceMidnight < 0) {
+          if (!alarm.isEnabled ||
+              alarm.minutesSinceMidnight < 0 ||
+              isIgnoredSharedAlarmBlocked(alarm) ||
+              isBlockedSharedAlarm(alarm.firestoreId)) {
             continue;
           }
       
@@ -732,6 +752,82 @@ class HomeController extends GetxController {
     }
   }
 
+  /// Selects the next eligible shared alarm while skipping ignored or
+  /// dismissed alarms so they never block subsequent shared alarms.
+  static Future<AlarmModel?> selectNextEligibleSharedAlarmCandidate({
+    required Set<String> initialExcludedIds,
+    required Future<AlarmModel> Function(Set<String> excludedIds) fetchCandidate,
+    required Future<bool> Function(AlarmModel candidate) isBlocked,
+    int maxAttempts = 10,
+  }) async {
+    final excludedIds = Set<String>.from(initialExcludedIds);
+    for (int attempt = 0; attempt < maxAttempts; attempt++) {
+      final candidate = await fetchCandidate(excludedIds);
+      if (candidate.minutesSinceMidnight < 0 ||
+          !candidate.isEnabled ||
+          !candidate.isSharedAlarmEnabled) {
+        return null;
+      }
+      if (!await isBlocked(candidate)) {
+        return candidate;
+      }
+      final candidateId = candidate.firestoreId ?? candidate.alarmID;
+      if (candidateId.isEmpty || !excludedIds.add(candidateId)) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  Future<bool> _isSharedCandidateBlocked(AlarmModel candidate) async {
+    if (isIgnoredSharedAlarmBlocked(candidate)) {
+      debugPrint(
+        'Blocking ignored shared alarm in refresh: ${candidate.alarmTime}, ID: ${candidate.firestoreId}',
+      );
+      return true;
+    }
+    if (isBlockedSharedAlarm(candidate.firestoreId)) {
+      debugPrint(
+        'Blocking blocked shared alarm in refresh: ${candidate.alarmTime}, ID: ${candidate.firestoreId}',
+      );
+      return true;
+    }
+    if (userModel.value != null) {
+      try {
+        final alarmDoc = await FirebaseFirestore.instance
+            .collection('sharedAlarms')
+            .doc(candidate.firestoreId)
+            .get();
+        if (alarmDoc.exists) {
+          final data = alarmDoc.data() as Map<String, dynamic>;
+          final isDocEnabled = data['isEnabled'] == true;
+          final dismissedByUsers = List<String>.from(
+            data['dismissedByUsers'] ?? [],
+          );
+          if (!isDocEnabled) {
+            clearIgnoredSharedAlarm(candidate.firestoreId);
+            debugPrint(
+              '🚫 Shared alarm disabled in Firestore, blocking stale schedule: ${candidate.alarmTime}',
+            );
+            return true;
+          }
+          if (dismissedByUsers.contains(userModel.value!.id)) {
+            debugPrint(
+              '🚫 Shared alarm dismissed by current user, blocking: ${candidate.alarmTime}',
+            );
+            return true;
+          }
+        } else {
+          clearIgnoredSharedAlarm(candidate.firestoreId);
+          return true;
+        }
+      } catch (e) {
+        debugPrint('⚠️ Error checking dismissal status: $e');
+      }
+    }
+    return false;
+  }
+
   refreshUpcomingAlarms() async {
     // Stronger debounce mechanism to prevent rapid successive calls
     if (isRefreshing) {
@@ -771,57 +867,27 @@ class HomeController extends GetxController {
         // Get local non-shared alarms from Isar
         AlarmModel isarLatestAlarm =
             await IsarDb.getLatestAlarm(alarmRecord, true);
-        
-        // Get shared alarms from Firestore
-        AlarmModel firestoreLatestAlarm =
-            await FirestoreDb.getLatestAlarm(userModel.value, alarmRecord, true);
-        
-        // Check if the firestore alarm is blocked OR dismissed by current user
-        bool isFirestoreAlarmBlocked = false;
-        if (firestoreLatestAlarm.isSharedAlarmEnabled) {
-          // First check if dismissed by current user (this is the main check)
-          if (userModel.value != null) {
-            try {
-              final alarmDoc = await FirebaseFirestore.instance
-                  .collection('sharedAlarms')
-                  .doc(firestoreLatestAlarm.firestoreId)
-                  .get();
-              
-              if (alarmDoc.exists) {
-                final data = alarmDoc.data() as Map<String, dynamic>;
-                final isDocEnabled = data['isEnabled'] == true;
-                final dismissedByUsers = List<String>.from(data['dismissedByUsers'] ?? []);
 
-                if (!isDocEnabled) {
-                  isFirestoreAlarmBlocked = true;
-                  clearIgnoredSharedAlarm(firestoreLatestAlarm.firestoreId);
-                  debugPrint('🚫 Shared alarm disabled in Firestore, blocking stale schedule: ${firestoreLatestAlarm.alarmTime}');
-                } else if (dismissedByUsers.contains(userModel.value!.id)) {
-                  isFirestoreAlarmBlocked = true;
-                  debugPrint('🚫 Shared alarm dismissed by current user, blocking: ${firestoreLatestAlarm.alarmTime}');
-                }
-              } else {
-                isFirestoreAlarmBlocked = true;
-                clearIgnoredSharedAlarm(firestoreLatestAlarm.firestoreId);
-              }
-            } catch (e) {
-              debugPrint('⚠️ Error checking dismissal status: $e');
-            }
-          }
-          
-          // Block ignored shared alarms with pending or just-completed disables
-          if (!isFirestoreAlarmBlocked &&
-              isIgnoredSharedAlarmBlocked(firestoreLatestAlarm)) {
-            isFirestoreAlarmBlocked = true;
-            debugPrint('Blocking ignored shared alarm in refresh: ${firestoreLatestAlarm.alarmTime}, ID: ${firestoreLatestAlarm.firestoreId}');
-          }
-
-          // Only check the old blocking mechanism if not already blocked
-          if (!isFirestoreAlarmBlocked && isBlockedSharedAlarm(firestoreLatestAlarm.firestoreId)) {
-            isFirestoreAlarmBlocked = true;
-            debugPrint('Blocking blocked shared alarm in refresh: ${firestoreLatestAlarm.alarmTime}, ID: ${firestoreLatestAlarm.firestoreId}');
-          }
-        }
+        // Get next eligible shared alarm from Firestore, excluding ignored and
+        // dismissed alarms before candidate selection so they never block later ones
+        final selectedSharedAlarm =
+            await selectNextEligibleSharedAlarmCandidate(
+          initialExcludedIds: recentlyDismissedAlarmIds,
+          fetchCandidate: (excludedIds) => FirestoreDb.getLatestAlarm(
+            userModel.value,
+            genFakeAlarmModel(),
+            true,
+            excludedAlarmIds: excludedIds,
+            isExcluded: isIgnoredSharedAlarmBlocked,
+          ),
+          isBlocked: _isSharedCandidateBlocked,
+        );
+        final AlarmModel firestoreLatestAlarm =
+            selectedSharedAlarm ?? (genFakeAlarmModel()
+              ..minutesSinceMidnight = -1
+              ..isEnabled = false
+              ..isSharedAlarmEnabled = false);
+        final bool isFirestoreAlarmBlocked = selectedSharedAlarm == null;
         
         // IMPORTANT: We need to schedule BOTH types of alarms (local and shared)
         // to ensure that local alarms aren't canceled when shared alarms ring

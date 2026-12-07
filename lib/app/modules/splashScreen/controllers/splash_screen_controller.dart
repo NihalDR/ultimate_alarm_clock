@@ -206,10 +206,12 @@ class SplashScreenController extends GetxController {
                 triggeredAlarmId: triggeredAlarmId,
               );
             }
-            // If the alarm is set to NEVER repeat, disable it before looking up
-            // the next alarm so it does not get rescheduled as tomorrow's alarm.
+            // If the alarm is set to NEVER repeat, disable it (or mark dismissed
+            // per-user for shared alarms) before looking up the next alarm so it
+            // does not get rescheduled as tomorrow's alarm.
             String? excludedIgnoredAlarmId;
-            if (currentlyRingingAlarm.value.minutesSinceMidnight >= 0) {
+            if (currentlyRingingAlarm.value.minutesSinceMidnight >= 0 &&
+                currentlyRingingAlarm.value.isEnabled) {
               currentlyRingingAlarm.value.isSharedAlarmEnabled = isSharedAlarm;
               if (currentlyRingingAlarm.value.days
                   .every((element) => element == false)) {
@@ -220,7 +222,7 @@ class SplashScreenController extends GetxController {
 
                 if (!targetAlarm.isSharedAlarmEnabled) {
                   final outcome = await IsarDb.disableLocalAlarm(targetAlarm);
-                  if (!outcome.persisted) {
+                  if (!outcome.persisted && !outcome.conflicted) {
                     if (targetId.isNotEmpty) {
                       excludedIgnoredAlarmId = targetId;
                     }
@@ -238,7 +240,7 @@ class SplashScreenController extends GetxController {
                     targetAlarm,
                     pendingRetry: true,
                   );
-                  final outcome = await FirestoreDb.disableSharedAlarm(
+                  final outcome = await FirestoreDb.ignoreSharedAlarmForUser(
                     userModel,
                     targetAlarm,
                   );
@@ -246,6 +248,10 @@ class SplashScreenController extends GetxController {
                     homeController.markIgnoredSharedAlarm(
                       targetAlarm,
                       pendingRetry: false,
+                    );
+                  } else if (outcome.conflicted) {
+                    homeController.clearIgnoredSharedAlarm(
+                      targetAlarm.firestoreId,
                     );
                   } else {
                     if (targetId.isNotEmpty) {
@@ -256,17 +262,24 @@ class SplashScreenController extends GetxController {
                       targetAlarm.alarmTime,
                     );
                     Future.delayed(const Duration(seconds: 5), () async {
-                      final repaired =
-                          await FirestoreDb.retryDisableSharedAlarm(
+                      final retryOutcome =
+                          await FirestoreDb.retryIgnoreSharedAlarmForUser(
                         userModel,
                         targetAlarm,
                         repairFirestoreOnly: outcome.sqliteCommitted,
+                        repairSqliteOnly: outcome.firestoreCommitted,
                       );
-                      homeController.markIgnoredSharedAlarm(
-                        targetAlarm,
-                        pendingRetry: !repaired,
-                      );
-                      if (repaired) {
+                      if (retryOutcome.conflicted) {
+                        homeController.clearIgnoredSharedAlarm(
+                          targetAlarm.firestoreId,
+                        );
+                      } else {
+                        homeController.markIgnoredSharedAlarm(
+                          targetAlarm,
+                          pendingRetry: !retryOutcome.persisted,
+                        );
+                      }
+                      if (retryOutcome.persisted || retryOutcome.conflicted) {
                         await homeController.refreshUpcomingAlarms();
                       }
                     });
@@ -286,8 +299,14 @@ class SplashScreenController extends GetxController {
             if (latestAlarm.isEnabled == false || latestAlarm.minutesSinceMidnight < 0) {
               debugPrint('STOPPED IF CONDITION with latest = '
                   '${latestAlarmTimeOfDay.toString()} and ');
+              if (isSharedAlarm) {
+                await homeController.clearSharedAlarmCache();
+              }
               await alarmChannel.invokeMethod('cancelAllAlarms');
             } else {
+              if (isSharedAlarm && !latestAlarm.isSharedAlarmEnabled) {
+                await homeController.clearSharedAlarmCache();
+              }
               final nowDateTime = DateTime.now();
               final nextOccurrence = Utils.getNextOccurrenceDateTime(
                 latestAlarm,

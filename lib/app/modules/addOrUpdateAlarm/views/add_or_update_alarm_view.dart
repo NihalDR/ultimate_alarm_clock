@@ -168,15 +168,21 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                     right: width * 0.04,
                                   ),
                                   child: Obx(
-                                    () => Container(
-                                      decoration: BoxDecoration(
-                                        color: themeController
-                                            .secondaryBackgroundColor.value,
-                                        borderRadius:
-                                            BorderRadius.circular(500),
-                                      ),
-                                      height: height * 0.25,
-                                      child: Obx(
+                                    () => IgnorePointer(
+                                      ignoring: !controller.isScheduleReady.value,
+                                      child: Opacity(
+                                        opacity: controller.isScheduleReady.value
+                                            ? 1.0
+                                            : 0.5,
+                                        child: Container(
+                                          decoration: BoxDecoration(
+                                            color: themeController
+                                                .secondaryBackgroundColor.value,
+                                            borderRadius:
+                                                BorderRadius.circular(500),
+                                          ),
+                                          height: height * 0.25,
+                                          child: Obx(
                                         () {
                                           return InkWell(
                                             onTap: () {
@@ -673,8 +679,10 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                       ),
                                     ),
                                   ),
-                                )
-                              : Obx(
+                                ),
+                              ),
+                            )
+                          : Obx(
                                   () => Padding(
                                     padding: const EdgeInsets.all(16.0),
                                     child: TextField(
@@ -694,25 +702,44 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                             () => controller.alarmSettingType.value == 0
                                 ? Column(
                                     children: [
-                                      AlarmDateTile(
-                                        controller: controller,
-                                        themeController: themeController,
-                                      ),
-                                      Divider(
-                                        color: themeController
-                                            .primaryDisabledTextColor.value,
-                                      ),
-                                      RepeatTile(
-                                        controller: controller,
-                                        themeController: themeController,
-                                      ),
-                                      Divider(
-                                        color: themeController
-                                            .primaryDisabledTextColor.value,
-                                      ),
-                                      TimezoneTile(
-                                        controller: controller,
-                                        themeController: themeController,
+                                      IgnorePointer(
+                                        ignoring:
+                                            !controller.isScheduleReady.value,
+                                        child: Opacity(
+                                          opacity:
+                                              controller.isScheduleReady.value
+                                                  ? 1.0
+                                                  : 0.5,
+                                          child: Column(
+                                            children: [
+                                              AlarmDateTile(
+                                                controller: controller,
+                                                themeController:
+                                                    themeController,
+                                              ),
+                                              Divider(
+                                                color: themeController
+                                                    .primaryDisabledTextColor
+                                                    .value,
+                                              ),
+                                              RepeatTile(
+                                                controller: controller,
+                                                themeController:
+                                                    themeController,
+                                              ),
+                                              Divider(
+                                                color: themeController
+                                                    .primaryDisabledTextColor
+                                                    .value,
+                                              ),
+                                              TimezoneTile(
+                                                controller: controller,
+                                                themeController:
+                                                    themeController,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
                                       ),
                                       Divider(
                                         color: themeController
@@ -914,9 +941,19 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                                       .primaryDisabledTextColor
                                                       .value,
                                       ),
-                                      AlarmOffset(
-                                        controller: controller,
-                                        themeController: themeController,
+                                      IgnorePointer(
+                                        ignoring:
+                                            !controller.isScheduleReady.value,
+                                        child: Opacity(
+                                          opacity:
+                                              controller.isScheduleReady.value
+                                                  ? 1.0
+                                                  : 0.5,
+                                          child: AlarmOffset(
+                                            controller: controller,
+                                            themeController: themeController,
+                                          ),
+                                        ),
                                       ),
                                                   Divider(
                                                   color: themeController
@@ -952,190 +989,196 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                     child: SizedBox(
                       height: height * 0.06,
                       width: width * 0.8,
-                      child: TextButton(
-                        style: ButtonStyle(
-                          backgroundColor:
-                              MaterialStateProperty.all(kprimaryColor),
-                        ),
-                        child: Text(
-                          (controller.alarmRecord.value.alarmID == '')
-                              ? 'Save'.tr
-                              : 'Update'.tr,
-                          style: Theme.of(context)
-                              .textTheme
-                              .displaySmall!
-                              .copyWith(
-                                color: themeController.secondaryTextColor.value,
-                              ),
-                        ),
-                        onPressed: () async {
-                          Utils.hapticFeedback();
-                          await controller.checkOverlayPermissionAndNavigate();
-
-                          if ((await Permission.systemAlertWindow.isGranted) &&
-                              (await Permission
-                                  .ignoreBatteryOptimizations.isGranted)) {
-                            if (!controller.homeController.isProfile.value) {
-                              final persistence =
-                                  controller.resolvePersistenceSchedule();
-                              if (controller.userModel.value != null) {
-                                controller.userOffsetDetails.value = {
-                                  'userId': controller.userId.value,
-                                  'offsettedTime': Utils.timeOfDayToString(
-                                    TimeOfDay.fromDateTime(
-                                      persistence.effectiveDateTime,
-                                    ),
-                                  ),
-                                  'offsetDuration':
-                                      controller.offsetDuration.value,
-                                  'isOffsetBefore':
-                                      controller.isOffsetBefore.value,
-                                };
-                              } else {
-                                controller.userOffsetDetails.value = {};
-                              }
-                              AlarmModel alarmRecord = AlarmModel(
-                                deleteAfterGoesOff:
-                                    controller.deleteAfterGoesOff.value,
-                                snoozeDuration: controller.snoozeDuration.value,
-                                maxSnoozeCount: controller.maxSnoozeCount.value,
-                                volMax: controller.volMax.value,
-                                volMin: controller.volMin.value,
-                                gradient: controller.gradient.value,
-                                offsetDetails: controller.offsetDetails,
-                                label: controller.label.value,
-                                note: controller.note.value,
-                                showMotivationalQuote:
-                                    controller.showMotivationalQuote.value,
-                                isOneTime: controller.isOneTime.value,
-                                lastEditedUserId:
-                                    controller.lastEditedUserId.value,
-                                mutexLock: controller.mutexLock.value,
-                                alarmID: controller.alarmID,
-                                ownerId: controller.ownerId.value,
-                                ownerName: controller.ownerName.value,
-                                activityInterval:
-                                    controller.activityInterval.value * 60000,
-                                days: controller.repeatDays.toList(),
-                                alarmTime: Utils.timeOfDayToString(
-                                  TimeOfDay.fromDateTime(
-                                    persistence.baseDateTime,
-                                  ),
+                      child: Obx(
+                        () => TextButton(
+                          style: ButtonStyle(
+                            backgroundColor: MaterialStateProperty.all(
+                              controller.isScheduleReady.value
+                                  ? kprimaryColor
+                                  : kprimaryColor.withOpacity(0.5),
+                            ),
+                          ),
+                          child: Text(
+                            (controller.alarmRecord.value.alarmID == '')
+                                ? 'Save'.tr
+                                : 'Update'.tr,
+                            style: Theme.of(context)
+                                .textTheme
+                                .displaySmall!
+                                .copyWith(
+                                  color: themeController.secondaryTextColor.value,
                                 ),
-                                mainAlarmTime: Utils.timeOfDayToString(
-                                  TimeOfDay.fromDateTime(
-                                    persistence.baseDateTime,
-                                  ),
-                                ),
-                                intervalToAlarm:
-                                    controller.getTimezoneAwareIntervalToAlarm(),
-                                isActivityEnabled:
-                                    controller.isActivityenabled.value,
-                                minutesSinceMidnight: Utils.timeOfDayToInt(
-                                  TimeOfDay.fromDateTime(
-                                    persistence.baseDateTime,
-                                  ),
-                                ),
-                                isLocationEnabled:
-                                    controller.isLocationEnabled.value,
-                                locationConditionType:
-                                    controller.locationConditionType.value.index,
-                                weatherTypes: Utils.getIntFromWeatherTypes(
-                                  controller.selectedWeather.toList(),
-                                ),
-                                isWeatherEnabled:
-                                    controller.isWeatherEnabled.value,
-                                weatherConditionType:
-                                    controller.weatherConditionType.value.index,
-                                activityConditionType:
-                                    controller.activityConditionType.value.index,
-                                location: Utils.geoPointToString(
-                                  Utils.latLngToGeoPoint(
-                                    controller.selectedPoint.value,
-                                  ),
-                                ),
-                                isSharedAlarmEnabled:
-                                    controller.isSharedAlarmEnabled.value,
-                                isQrEnabled: controller.isQrEnabled.value,
-                                qrValue: controller.qrValue.value,
-                                isMathsEnabled: controller.isMathsEnabled.value,
-                                numMathsQuestions:
-                                    controller.numMathsQuestions.value,
-                                mathsDifficulty:
-                                    controller.mathsDifficulty.value.index,
-                                isShakeEnabled: controller.isShakeEnabled.value,
-                                shakeTimes: controller.shakeTimes.value,
-                                isPedometerEnabled:
-                                    controller.isPedometerEnabled.value,
-                                numberOfSteps: controller.numberOfSteps.value,
-                                ringtoneName:
-                                    controller.customRingtoneName.value,
-                                activityMonitor:
-                                    controller.isActivityMonitorenabled.value,
-                                alarmDate: persistence.date
-                                    .toString()
-                                    .substring(0, 11),
-                                profile: controller
-                                    .homeController.selectedProfile.value,
-                                isGuardian: controller.isGuardian.value,
-                                guardianTimer: 0,
-                                guardian: controller
-                                    .contactTextEditingController.text,
-                                isCall: controller.isCall.value,
-                                ringOn: persistence.ringOn,
-                                isSunriseEnabled: controller.isSunriseEnabled.value,
-                                sunriseDuration: controller.sunriseDuration.value,
-                                sunriseIntensity: controller.sunriseIntensity.value,
-                                sunriseColorScheme: controller.sunriseColorScheme.value,
-                                timezoneId: controller.selectedTimezoneId.value,
-                                isTimezoneEnabled: controller.isTimezoneEnabled.value,
-                                targetTimezoneOffset: controller.targetTimezoneOffset.value,
-                                smartControlCombinationType:
-                                    controller.smartControlCombinationType.value,
-                              );
-
-                              // Adding offset details to the database if
-                              // its a shared alarm
-                              if (controller.isSharedAlarmEnabled.value) {
-
-                              final userOffset = controller.offsetDetails
-                              .firstWhereOrNull((entry) => entry['userId'] == controller.userId.value);
-
-                              if(userOffset != null)
-                              {
-                                controller.offsetDetails.value.removeWhere((ele) => ele['userId'] == controller.userId.value);
-                              }
-
-                              controller.offsetDetails.add(Map<String, dynamic>.from(controller.userOffsetDetails.value));
-
-
-                              alarmRecord.offsetDetails = controller.offsetDetails;
-
-                                alarmRecord.mainAlarmTime =
-                                    Utils.timeOfDayToString(
-                                  TimeOfDay.fromDateTime(
-                                    persistence.baseDateTime,
-                                  ),
-                                );
-                              }
-                              try {
-                                if (controller.alarmRecord.value.alarmID ==
-                                    '') {
-                                  await controller.createAlarm(alarmRecord);
-                                } else {
-                                  AlarmModel updatedAlarmModel =
-                                      controller.updatedAlarmModel();
+                          ),
+                          onPressed: !controller.isScheduleReady.value
+                              ? null
+                              : () async {
+                                  Utils.hapticFeedback();
                                   await controller
-                                      .updateAlarm(updatedAlarmModel);
-                                }
-                              } catch (e) {
-                                debugPrint(e.toString());
-                              }
-                            } else {
-                              controller.createProfile();
-                            }
-                          }
-                        },
+                                      .checkOverlayPermissionAndNavigate();
+
+                                  if ((await Permission
+                                          .systemAlertWindow.isGranted) &&
+                                      (await Permission
+                                          .ignoreBatteryOptimizations
+                                          .isGranted)) {
+                                    if (!controller
+                                        .homeController.isProfile.value) {
+                                      final persistence = controller
+                                          .resolvePersistenceSchedule();
+                                      controller.syncUserOffsetDetails(
+                                        persistence.effectiveDateTime,
+                                      );
+                                      AlarmModel alarmRecord = AlarmModel(
+                                        deleteAfterGoesOff: controller
+                                            .deleteAfterGoesOff.value,
+                                        snoozeDuration:
+                                            controller.snoozeDuration.value,
+                                        maxSnoozeCount:
+                                            controller.maxSnoozeCount.value,
+                                        volMax: controller.volMax.value,
+                                        volMin: controller.volMin.value,
+                                        gradient: controller.gradient.value,
+                                        offsetDetails: controller.offsetDetails,
+                                        label: controller.label.value,
+                                        note: controller.note.value,
+                                        showMotivationalQuote: controller
+                                            .showMotivationalQuote.value,
+                                        isOneTime: controller.isOneTime.value,
+                                        lastEditedUserId:
+                                            controller.lastEditedUserId.value,
+                                        mutexLock: controller.mutexLock.value,
+                                        alarmID: controller.alarmID,
+                                        ownerId: controller.ownerId.value,
+                                        ownerName: controller.ownerName.value,
+                                        activityInterval:
+                                            controller.activityInterval.value *
+                                                60000,
+                                        days: controller.repeatDays.toList(),
+                                        alarmTime: Utils.timeOfDayToString(
+                                          TimeOfDay.fromDateTime(
+                                            persistence.baseDateTime,
+                                          ),
+                                        ),
+                                        mainAlarmTime: Utils.timeOfDayToString(
+                                          TimeOfDay.fromDateTime(
+                                            persistence.baseDateTime,
+                                          ),
+                                        ),
+                                        intervalToAlarm: controller
+                                            .getTimezoneAwareIntervalToAlarm(),
+                                        isActivityEnabled: controller
+                                            .isActivityenabled.value,
+                                        minutesSinceMidnight:
+                                            Utils.timeOfDayToInt(
+                                          TimeOfDay.fromDateTime(
+                                            persistence.baseDateTime,
+                                          ),
+                                        ),
+                                        isLocationEnabled: controller
+                                            .isLocationEnabled.value,
+                                        locationConditionType: controller
+                                            .locationConditionType.value.index,
+                                        weatherTypes:
+                                            Utils.getIntFromWeatherTypes(
+                                          controller.selectedWeather.toList(),
+                                        ),
+                                        isWeatherEnabled:
+                                            controller.isWeatherEnabled.value,
+                                        weatherConditionType: controller
+                                            .weatherConditionType.value.index,
+                                        activityConditionType: controller
+                                            .activityConditionType.value.index,
+                                        location: Utils.geoPointToString(
+                                          Utils.latLngToGeoPoint(
+                                            controller.selectedPoint.value,
+                                          ),
+                                        ),
+                                        isSharedAlarmEnabled: controller
+                                            .isSharedAlarmEnabled.value,
+                                        isQrEnabled:
+                                            controller.isQrEnabled.value,
+                                        qrValue: controller.qrValue.value,
+                                        isMathsEnabled:
+                                            controller.isMathsEnabled.value,
+                                        numMathsQuestions:
+                                            controller.numMathsQuestions.value,
+                                        mathsDifficulty: controller
+                                            .mathsDifficulty.value.index,
+                                        isShakeEnabled:
+                                            controller.isShakeEnabled.value,
+                                        shakeTimes:
+                                            controller.shakeTimes.value,
+                                        isPedometerEnabled: controller
+                                            .isPedometerEnabled.value,
+                                        numberOfSteps:
+                                            controller.numberOfSteps.value,
+                                        ringtoneName: controller
+                                            .customRingtoneName.value,
+                                        activityMonitor: controller
+                                            .isActivityMonitorenabled.value,
+                                        alarmDate: persistence.date
+                                            .toString()
+                                            .substring(0, 11),
+                                        profile: controller.homeController
+                                            .selectedProfile.value,
+                                        isGuardian:
+                                            controller.isGuardian.value,
+                                        guardianTimer: 0,
+                                        guardian: controller
+                                            .contactTextEditingController.text,
+                                        isCall: controller.isCall.value,
+                                        ringOn: persistence.ringOn,
+                                        isSunriseEnabled:
+                                            controller.isSunriseEnabled.value,
+                                        sunriseDuration:
+                                            controller.sunriseDuration.value,
+                                        sunriseIntensity:
+                                            controller.sunriseIntensity.value,
+                                        sunriseColorScheme: controller
+                                            .sunriseColorScheme.value,
+                                        timezoneId:
+                                            controller.selectedTimezoneId.value,
+                                        isTimezoneEnabled:
+                                            controller.isTimezoneEnabled.value,
+                                        targetTimezoneOffset: controller
+                                            .targetTimezoneOffset.value,
+                                        smartControlCombinationType: controller
+                                            .smartControlCombinationType.value,
+                                      );
+
+                                      if (controller
+                                          .isSharedAlarmEnabled.value) {
+                                        alarmRecord.offsetDetails =
+                                            controller.offsetDetails;
+
+                                        alarmRecord.mainAlarmTime =
+                                            Utils.timeOfDayToString(
+                                          TimeOfDay.fromDateTime(
+                                            persistence.baseDateTime,
+                                          ),
+                                        );
+                                      }
+                                      try {
+                                        if (controller
+                                                .alarmRecord.value.alarmID ==
+                                            '') {
+                                          await controller
+                                              .createAlarm(alarmRecord);
+                                        } else {
+                                          AlarmModel updatedAlarmModel =
+                                              controller.updatedAlarmModel();
+                                          await controller
+                                              .updateAlarm(updatedAlarmModel);
+                                        }
+                                      } catch (e) {
+                                        debugPrint(e.toString());
+                                      }
+                                    } else {
+                                      controller.createProfile();
+                                    }
+                                  }
+                                },
+                        ),
                       ),
                     ),
                   ),

@@ -1,5 +1,12 @@
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:isar/isar.dart';
 import 'package:ultimate_alarm_clock/app/data/models/alarm_model.dart';
+import 'package:ultimate_alarm_clock/app/utils/timezone_utils.dart';
 
 void main() {
   group('AlarmModel serialization and coercion', () {
@@ -105,5 +112,103 @@ void main() {
       expect(decoded.isSunriseEnabled, isTrue);
       expect(decoded.sunriseDuration, 20);
     });
+
+    test(
+      'Isar AlarmModelSchema persists timezone fields and restores 08:00 UTC on Kolkata device',
+      () async {
+        final packageConfigFile = File('.dart_tool/package_config.json');
+        expect(packageConfigFile.existsSync(), isTrue);
+        final packageConfig = jsonDecode(
+          packageConfigFile.readAsStringSync(),
+        ) as Map<String, dynamic>;
+        final packages = packageConfig['packages'] as List<dynamic>;
+        final isarLibsPkg = packages.cast<Map<String, dynamic>>().firstWhere(
+              (pkg) => pkg['name'] == 'isar_flutter_libs',
+            );
+        final rootUri = Uri.parse(isarLibsPkg['rootUri'] as String);
+        final pkgDir = rootUri.isAbsolute
+            ? Directory.fromUri(rootUri)
+            : Directory.fromUri(
+                packageConfigFile.uri.resolve(rootUri.toString()),
+              );
+        final libPath = '${pkgDir.path}/linux/libisar.so';
+        await Isar.initializeIsarCore(libraries: {Abi.linuxX64: libPath});
+        await TimezoneUtils.init();
+
+        final tempDir = await Directory.systemTemp.createTemp('isar_tz_test_');
+        final isar = await Isar.open(
+          [AlarmModelSchema],
+          directory: tempDir.path,
+          name: 'tz_round_trip_${DateTime.now().microsecondsSinceEpoch}',
+        );
+        try {
+          final saveSchedule = TimezoneUtils.resolveScheduleWithOffset(
+            selectedTime: DateTime(2026, 6, 8, 8, 0),
+            selectedDate: DateTime(2026, 6, 8),
+            isFutureDate: false,
+            isTimezoneEnabled: true,
+            targetTimezoneId: 'UTC',
+            localTimezoneId: 'Asia/Kolkata',
+            applyOffset: false,
+            offsetDuration: 0,
+            isOffsetBefore: true,
+            now: DateTime(2026, 6, 8, 12, 0),
+          );
+          expect(saveSchedule.baseDateTime, DateTime(2026, 6, 8, 13, 30));
+
+          final alarm = AlarmModel.fromMap({
+            'alarmID': 'isar-tz-roundtrip',
+            'alarmTime': '13:30',
+            'mainAlarmTime': '13:30',
+            'minutesSinceMidnight': 810,
+            'days': List<bool>.filled(7, false),
+            'isEnabled': true,
+            'alarmDate': '2026-06-08 ',
+            'ringOn': saveSchedule.ringOn,
+            'isTimezoneEnabled': true,
+            'timezoneId': 'UTC',
+            'targetTimezoneOffset': 0,
+            'smartControlCombinationType': 1,
+          });
+
+          await isar.writeTxn(() async {
+            await isar.alarmModels.put(alarm);
+          });
+
+          final reopened = await isar.alarmModels
+              .filter()
+              .alarmIDEqualTo('isar-tz-roundtrip')
+              .findFirst();
+          expect(reopened, isNotNull);
+          expect(reopened!.isTimezoneEnabled, isTrue);
+          expect(reopened.timezoneId, 'UTC');
+          expect(reopened.smartControlCombinationType, 1);
+          expect(reopened.alarmTime, '13:30');
+          expect(reopened.minutesSinceMidnight, 810);
+
+          final restored = TimezoneUtils.restoreEditorScheduleFromLocal(
+            storedAlarmDate: DateTime(2026, 6, 8),
+            storedAlarmTime: const TimeOfDay(hour: 13, minute: 30),
+            storedMainAlarmTime: const TimeOfDay(hour: 13, minute: 30),
+            isSharedAlarmEnabled: false,
+            offsetDuration: 0,
+            isOffsetBefore: true,
+            storedRingOn: reopened.ringOn,
+            isTimezoneEnabled: reopened.isTimezoneEnabled,
+            targetTimezoneId: reopened.timezoneId,
+            localTimezoneId: 'Asia/Kolkata',
+            now: DateTime(2026, 6, 8, 12, 0),
+          );
+          expect(restored.selectedDate, DateTime(2026, 6, 8));
+          expect(restored.selectedTime.hour, 8);
+          expect(restored.selectedTime.minute, 0);
+        } finally {
+          await isar.close(deleteFromDisk: true);
+          if (tempDir.existsSync()) {
+            await tempDir.delete(recursive: true);
+          }
+        }
+      },
+    );
   });
 }

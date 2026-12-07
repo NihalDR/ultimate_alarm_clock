@@ -142,153 +142,173 @@ const AlarmModelSchema = CollectionSchema(
       name: r'isSunriseEnabled',
       type: IsarType.bool,
     ),
-    r'isWeatherEnabled': PropertySchema(
+    r'isTimezoneEnabled': PropertySchema(
       id: 25,
+      name: r'isTimezoneEnabled',
+      type: IsarType.bool,
+    ),
+    r'isWeatherEnabled': PropertySchema(
+      id: 26,
       name: r'isWeatherEnabled',
       type: IsarType.bool,
     ),
     r'label': PropertySchema(
-      id: 26,
+      id: 27,
       name: r'label',
       type: IsarType.string,
     ),
     r'lastEditedUserId': PropertySchema(
-      id: 27,
+      id: 28,
       name: r'lastEditedUserId',
       type: IsarType.string,
     ),
     r'location': PropertySchema(
-      id: 28,
+      id: 29,
       name: r'location',
       type: IsarType.string,
     ),
     r'locationConditionType': PropertySchema(
-      id: 29,
+      id: 30,
       name: r'locationConditionType',
       type: IsarType.long,
     ),
     r'mainAlarmTime': PropertySchema(
-      id: 30,
+      id: 31,
       name: r'mainAlarmTime',
       type: IsarType.string,
     ),
     r'mathsDifficulty': PropertySchema(
-      id: 31,
+      id: 32,
       name: r'mathsDifficulty',
       type: IsarType.long,
     ),
     r'maxSnoozeCount': PropertySchema(
-      id: 32,
+      id: 33,
       name: r'maxSnoozeCount',
       type: IsarType.long,
     ),
     r'minutesSinceMidnight': PropertySchema(
-      id: 33,
+      id: 34,
       name: r'minutesSinceMidnight',
       type: IsarType.long,
     ),
     r'mutexLock': PropertySchema(
-      id: 34,
+      id: 35,
       name: r'mutexLock',
       type: IsarType.bool,
     ),
     r'note': PropertySchema(
-      id: 35,
+      id: 36,
       name: r'note',
       type: IsarType.string,
     ),
     r'numMathsQuestions': PropertySchema(
-      id: 36,
+      id: 37,
       name: r'numMathsQuestions',
       type: IsarType.long,
     ),
     r'numberOfSteps': PropertySchema(
-      id: 37,
+      id: 38,
       name: r'numberOfSteps',
       type: IsarType.long,
     ),
     r'ownerId': PropertySchema(
-      id: 38,
+      id: 39,
       name: r'ownerId',
       type: IsarType.string,
     ),
     r'ownerName': PropertySchema(
-      id: 39,
+      id: 40,
       name: r'ownerName',
       type: IsarType.string,
     ),
     r'profile': PropertySchema(
-      id: 40,
+      id: 41,
       name: r'profile',
       type: IsarType.string,
     ),
     r'qrValue': PropertySchema(
-      id: 41,
+      id: 42,
       name: r'qrValue',
       type: IsarType.string,
     ),
     r'ringOn': PropertySchema(
-      id: 42,
+      id: 43,
       name: r'ringOn',
       type: IsarType.bool,
     ),
     r'ringtoneName': PropertySchema(
-      id: 43,
+      id: 44,
       name: r'ringtoneName',
       type: IsarType.string,
     ),
     r'shakeTimes': PropertySchema(
-      id: 44,
+      id: 45,
       name: r'shakeTimes',
       type: IsarType.long,
     ),
     r'sharedUserIds': PropertySchema(
-      id: 45,
+      id: 46,
       name: r'sharedUserIds',
       type: IsarType.stringList,
     ),
     r'showMotivationalQuote': PropertySchema(
-      id: 46,
+      id: 47,
       name: r'showMotivationalQuote',
       type: IsarType.bool,
     ),
+    r'smartControlCombinationType': PropertySchema(
+      id: 48,
+      name: r'smartControlCombinationType',
+      type: IsarType.long,
+    ),
     r'snoozeDuration': PropertySchema(
-      id: 47,
+      id: 49,
       name: r'snoozeDuration',
       type: IsarType.long,
     ),
     r'sunriseColorScheme': PropertySchema(
-      id: 48,
+      id: 50,
       name: r'sunriseColorScheme',
       type: IsarType.long,
     ),
     r'sunriseDuration': PropertySchema(
-      id: 49,
+      id: 51,
       name: r'sunriseDuration',
       type: IsarType.long,
     ),
     r'sunriseIntensity': PropertySchema(
-      id: 50,
+      id: 52,
       name: r'sunriseIntensity',
       type: IsarType.double,
     ),
+    r'targetTimezoneOffset': PropertySchema(
+      id: 53,
+      name: r'targetTimezoneOffset',
+      type: IsarType.long,
+    ),
+    r'timezoneId': PropertySchema(
+      id: 54,
+      name: r'timezoneId',
+      type: IsarType.string,
+    ),
     r'volMax': PropertySchema(
-      id: 51,
+      id: 55,
       name: r'volMax',
       type: IsarType.double,
     ),
     r'volMin': PropertySchema(
-      id: 52,
+      id: 56,
       name: r'volMin',
       type: IsarType.double,
     ),
     r'weatherConditionType': PropertySchema(
-      id: 53,
+      id: 57,
       name: r'weatherConditionType',
       type: IsarType.long,
     ),
     r'weatherTypes': PropertySchema(
-      id: 54,
+      id: 58,
       name: r'weatherTypes',
       type: IsarType.longList,
     )
@@ -351,6 +371,7 @@ int _alarmModelEstimateSize(
       }
     }
   }
+  bytesCount += 3 + object.timezoneId.length * 3;
   bytesCount += 3 + object.weatherTypes.length * 8;
   return bytesCount;
 }
@@ -386,36 +407,40 @@ void _alarmModelSerialize(
   writer.writeBool(offsets[22], object.isShakeEnabled);
   writer.writeBool(offsets[23], object.isSharedAlarmEnabled);
   writer.writeBool(offsets[24], object.isSunriseEnabled);
-  writer.writeBool(offsets[25], object.isWeatherEnabled);
-  writer.writeString(offsets[26], object.label);
-  writer.writeString(offsets[27], object.lastEditedUserId);
-  writer.writeString(offsets[28], object.location);
-  writer.writeLong(offsets[29], object.locationConditionType);
-  writer.writeString(offsets[30], object.mainAlarmTime);
-  writer.writeLong(offsets[31], object.mathsDifficulty);
-  writer.writeLong(offsets[32], object.maxSnoozeCount);
-  writer.writeLong(offsets[33], object.minutesSinceMidnight);
-  writer.writeBool(offsets[34], object.mutexLock);
-  writer.writeString(offsets[35], object.note);
-  writer.writeLong(offsets[36], object.numMathsQuestions);
-  writer.writeLong(offsets[37], object.numberOfSteps);
-  writer.writeString(offsets[38], object.ownerId);
-  writer.writeString(offsets[39], object.ownerName);
-  writer.writeString(offsets[40], object.profile);
-  writer.writeString(offsets[41], object.qrValue);
-  writer.writeBool(offsets[42], object.ringOn);
-  writer.writeString(offsets[43], object.ringtoneName);
-  writer.writeLong(offsets[44], object.shakeTimes);
-  writer.writeStringList(offsets[45], object.sharedUserIds);
-  writer.writeBool(offsets[46], object.showMotivationalQuote);
-  writer.writeLong(offsets[47], object.snoozeDuration);
-  writer.writeLong(offsets[48], object.sunriseColorScheme);
-  writer.writeLong(offsets[49], object.sunriseDuration);
-  writer.writeDouble(offsets[50], object.sunriseIntensity);
-  writer.writeDouble(offsets[51], object.volMax);
-  writer.writeDouble(offsets[52], object.volMin);
-  writer.writeLong(offsets[53], object.weatherConditionType);
-  writer.writeLongList(offsets[54], object.weatherTypes);
+  writer.writeBool(offsets[25], object.isTimezoneEnabled);
+  writer.writeBool(offsets[26], object.isWeatherEnabled);
+  writer.writeString(offsets[27], object.label);
+  writer.writeString(offsets[28], object.lastEditedUserId);
+  writer.writeString(offsets[29], object.location);
+  writer.writeLong(offsets[30], object.locationConditionType);
+  writer.writeString(offsets[31], object.mainAlarmTime);
+  writer.writeLong(offsets[32], object.mathsDifficulty);
+  writer.writeLong(offsets[33], object.maxSnoozeCount);
+  writer.writeLong(offsets[34], object.minutesSinceMidnight);
+  writer.writeBool(offsets[35], object.mutexLock);
+  writer.writeString(offsets[36], object.note);
+  writer.writeLong(offsets[37], object.numMathsQuestions);
+  writer.writeLong(offsets[38], object.numberOfSteps);
+  writer.writeString(offsets[39], object.ownerId);
+  writer.writeString(offsets[40], object.ownerName);
+  writer.writeString(offsets[41], object.profile);
+  writer.writeString(offsets[42], object.qrValue);
+  writer.writeBool(offsets[43], object.ringOn);
+  writer.writeString(offsets[44], object.ringtoneName);
+  writer.writeLong(offsets[45], object.shakeTimes);
+  writer.writeStringList(offsets[46], object.sharedUserIds);
+  writer.writeBool(offsets[47], object.showMotivationalQuote);
+  writer.writeLong(offsets[48], object.smartControlCombinationType);
+  writer.writeLong(offsets[49], object.snoozeDuration);
+  writer.writeLong(offsets[50], object.sunriseColorScheme);
+  writer.writeLong(offsets[51], object.sunriseDuration);
+  writer.writeDouble(offsets[52], object.sunriseIntensity);
+  writer.writeLong(offsets[53], object.targetTimezoneOffset);
+  writer.writeString(offsets[54], object.timezoneId);
+  writer.writeDouble(offsets[55], object.volMax);
+  writer.writeDouble(offsets[56], object.volMin);
+  writer.writeLong(offsets[57], object.weatherConditionType);
+  writer.writeLongList(offsets[58], object.weatherTypes);
 }
 
 AlarmModel _alarmModelDeserialize(
@@ -449,36 +474,40 @@ AlarmModel _alarmModelDeserialize(
     isShakeEnabled: reader.readBool(offsets[22]),
     isSharedAlarmEnabled: reader.readBool(offsets[23]),
     isSunriseEnabled: reader.readBool(offsets[24]),
-    isWeatherEnabled: reader.readBool(offsets[25]),
-    label: reader.readString(offsets[26]),
-    lastEditedUserId: reader.readString(offsets[27]),
-    location: reader.readString(offsets[28]),
-    locationConditionType: reader.readLong(offsets[29]),
-    mainAlarmTime: reader.readStringOrNull(offsets[30]),
-    mathsDifficulty: reader.readLong(offsets[31]),
-    maxSnoozeCount: reader.readLongOrNull(offsets[32]) ?? 3,
-    minutesSinceMidnight: reader.readLong(offsets[33]),
-    mutexLock: reader.readBool(offsets[34]),
-    note: reader.readString(offsets[35]),
-    numMathsQuestions: reader.readLong(offsets[36]),
-    numberOfSteps: reader.readLong(offsets[37]),
-    ownerId: reader.readString(offsets[38]),
-    ownerName: reader.readString(offsets[39]),
-    profile: reader.readString(offsets[40]),
-    qrValue: reader.readString(offsets[41]),
-    ringOn: reader.readBool(offsets[42]),
-    ringtoneName: reader.readString(offsets[43]),
-    shakeTimes: reader.readLong(offsets[44]),
-    sharedUserIds: reader.readStringList(offsets[45]),
-    showMotivationalQuote: reader.readBool(offsets[46]),
-    snoozeDuration: reader.readLong(offsets[47]),
-    sunriseColorScheme: reader.readLong(offsets[48]),
-    sunriseDuration: reader.readLong(offsets[49]),
-    sunriseIntensity: reader.readDouble(offsets[50]),
-    volMax: reader.readDouble(offsets[51]),
-    volMin: reader.readDouble(offsets[52]),
-    weatherConditionType: reader.readLong(offsets[53]),
-    weatherTypes: reader.readLongList(offsets[54]) ?? [],
+    isTimezoneEnabled: reader.readBoolOrNull(offsets[25]) ?? false,
+    isWeatherEnabled: reader.readBool(offsets[26]),
+    label: reader.readString(offsets[27]),
+    lastEditedUserId: reader.readString(offsets[28]),
+    location: reader.readString(offsets[29]),
+    locationConditionType: reader.readLong(offsets[30]),
+    mainAlarmTime: reader.readStringOrNull(offsets[31]),
+    mathsDifficulty: reader.readLong(offsets[32]),
+    maxSnoozeCount: reader.readLongOrNull(offsets[33]) ?? 3,
+    minutesSinceMidnight: reader.readLong(offsets[34]),
+    mutexLock: reader.readBool(offsets[35]),
+    note: reader.readString(offsets[36]),
+    numMathsQuestions: reader.readLong(offsets[37]),
+    numberOfSteps: reader.readLong(offsets[38]),
+    ownerId: reader.readString(offsets[39]),
+    ownerName: reader.readString(offsets[40]),
+    profile: reader.readString(offsets[41]),
+    qrValue: reader.readString(offsets[42]),
+    ringOn: reader.readBool(offsets[43]),
+    ringtoneName: reader.readString(offsets[44]),
+    shakeTimes: reader.readLong(offsets[45]),
+    sharedUserIds: reader.readStringList(offsets[46]),
+    showMotivationalQuote: reader.readBool(offsets[47]),
+    smartControlCombinationType: reader.readLongOrNull(offsets[48]) ?? 0,
+    snoozeDuration: reader.readLong(offsets[49]),
+    sunriseColorScheme: reader.readLong(offsets[50]),
+    sunriseDuration: reader.readLong(offsets[51]),
+    sunriseIntensity: reader.readDouble(offsets[52]),
+    targetTimezoneOffset: reader.readLongOrNull(offsets[53]) ?? 0,
+    timezoneId: reader.readStringOrNull(offsets[54]) ?? '',
+    volMax: reader.readDouble(offsets[55]),
+    volMin: reader.readDouble(offsets[56]),
+    weatherConditionType: reader.readLong(offsets[57]),
+    weatherTypes: reader.readLongList(offsets[58]) ?? [],
   );
   object.firestoreId = reader.readStringOrNull(offsets[8]);
   object.isarId = id;
@@ -543,33 +572,33 @@ P _alarmModelDeserializeProp<P>(
     case 24:
       return (reader.readBool(offset)) as P;
     case 25:
-      return (reader.readBool(offset)) as P;
+      return (reader.readBoolOrNull(offset) ?? false) as P;
     case 26:
-      return (reader.readString(offset)) as P;
+      return (reader.readBool(offset)) as P;
     case 27:
       return (reader.readString(offset)) as P;
     case 28:
       return (reader.readString(offset)) as P;
     case 29:
-      return (reader.readLong(offset)) as P;
-    case 30:
-      return (reader.readStringOrNull(offset)) as P;
-    case 31:
-      return (reader.readLong(offset)) as P;
-    case 32:
-      return (reader.readLongOrNull(offset) ?? 3) as P;
-    case 33:
-      return (reader.readLong(offset)) as P;
-    case 34:
-      return (reader.readBool(offset)) as P;
-    case 35:
       return (reader.readString(offset)) as P;
-    case 36:
+    case 30:
       return (reader.readLong(offset)) as P;
+    case 31:
+      return (reader.readStringOrNull(offset)) as P;
+    case 32:
+      return (reader.readLong(offset)) as P;
+    case 33:
+      return (reader.readLongOrNull(offset) ?? 3) as P;
+    case 34:
+      return (reader.readLong(offset)) as P;
+    case 35:
+      return (reader.readBool(offset)) as P;
+    case 36:
+      return (reader.readString(offset)) as P;
     case 37:
       return (reader.readLong(offset)) as P;
     case 38:
-      return (reader.readString(offset)) as P;
+      return (reader.readLong(offset)) as P;
     case 39:
       return (reader.readString(offset)) as P;
     case 40:
@@ -577,30 +606,38 @@ P _alarmModelDeserializeProp<P>(
     case 41:
       return (reader.readString(offset)) as P;
     case 42:
-      return (reader.readBool(offset)) as P;
-    case 43:
       return (reader.readString(offset)) as P;
-    case 44:
-      return (reader.readLong(offset)) as P;
-    case 45:
-      return (reader.readStringList(offset)) as P;
-    case 46:
+    case 43:
       return (reader.readBool(offset)) as P;
+    case 44:
+      return (reader.readString(offset)) as P;
+    case 45:
+      return (reader.readLong(offset)) as P;
+    case 46:
+      return (reader.readStringList(offset)) as P;
     case 47:
-      return (reader.readLong(offset)) as P;
+      return (reader.readBool(offset)) as P;
     case 48:
-      return (reader.readLong(offset)) as P;
+      return (reader.readLongOrNull(offset) ?? 0) as P;
     case 49:
       return (reader.readLong(offset)) as P;
     case 50:
-      return (reader.readDouble(offset)) as P;
+      return (reader.readLong(offset)) as P;
     case 51:
-      return (reader.readDouble(offset)) as P;
+      return (reader.readLong(offset)) as P;
     case 52:
       return (reader.readDouble(offset)) as P;
     case 53:
-      return (reader.readLong(offset)) as P;
+      return (reader.readLongOrNull(offset) ?? 0) as P;
     case 54:
+      return (reader.readStringOrNull(offset) ?? '') as P;
+    case 55:
+      return (reader.readDouble(offset)) as P;
+    case 56:
+      return (reader.readDouble(offset)) as P;
+    case 57:
+      return (reader.readLong(offset)) as P;
+    case 58:
       return (reader.readLongList(offset) ?? []) as P;
     default:
       throw IsarError('Unknown property with id $propertyId');
@@ -1945,6 +1982,16 @@ extension AlarmModelQueryFilter
     return QueryBuilder.apply(this, (query) {
       return query.addFilterCondition(FilterCondition.equalTo(
         property: r'isSunriseEnabled',
+        value: value,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      isTimezoneEnabledEqualTo(bool value) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.equalTo(
+        property: r'isTimezoneEnabled',
         value: value,
       ));
     });
@@ -4029,6 +4076,62 @@ extension AlarmModelQueryFilter
   }
 
   QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      smartControlCombinationTypeEqualTo(int value) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.equalTo(
+        property: r'smartControlCombinationType',
+        value: value,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      smartControlCombinationTypeGreaterThan(
+    int value, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.greaterThan(
+        include: include,
+        property: r'smartControlCombinationType',
+        value: value,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      smartControlCombinationTypeLessThan(
+    int value, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.lessThan(
+        include: include,
+        property: r'smartControlCombinationType',
+        value: value,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      smartControlCombinationTypeBetween(
+    int lower,
+    int upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.between(
+        property: r'smartControlCombinationType',
+        lower: lower,
+        includeLower: includeLower,
+        upper: upper,
+        includeUpper: includeUpper,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
       snoozeDurationEqualTo(int value) {
     return QueryBuilder.apply(this, (query) {
       return query.addFilterCondition(FilterCondition.equalTo(
@@ -4258,6 +4361,197 @@ extension AlarmModelQueryFilter
         upper: upper,
         includeUpper: includeUpper,
         epsilon: epsilon,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetTimezoneOffsetEqualTo(int value) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.equalTo(
+        property: r'targetTimezoneOffset',
+        value: value,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetTimezoneOffsetGreaterThan(
+    int value, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.greaterThan(
+        include: include,
+        property: r'targetTimezoneOffset',
+        value: value,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetTimezoneOffsetLessThan(
+    int value, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.lessThan(
+        include: include,
+        property: r'targetTimezoneOffset',
+        value: value,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetTimezoneOffsetBetween(
+    int lower,
+    int upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.between(
+        property: r'targetTimezoneOffset',
+        lower: lower,
+        includeLower: includeLower,
+        upper: upper,
+        includeUpper: includeUpper,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition> timezoneIdEqualTo(
+    String value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.equalTo(
+        property: r'timezoneId',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      timezoneIdGreaterThan(
+    String value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.greaterThan(
+        include: include,
+        property: r'timezoneId',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      timezoneIdLessThan(
+    String value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.lessThan(
+        include: include,
+        property: r'timezoneId',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition> timezoneIdBetween(
+    String lower,
+    String upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.between(
+        property: r'timezoneId',
+        lower: lower,
+        includeLower: includeLower,
+        upper: upper,
+        includeUpper: includeUpper,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      timezoneIdStartsWith(
+    String value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.startsWith(
+        property: r'timezoneId',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      timezoneIdEndsWith(
+    String value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.endsWith(
+        property: r'timezoneId',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      timezoneIdContains(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.contains(
+        property: r'timezoneId',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition> timezoneIdMatches(
+      String pattern,
+      {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.matches(
+        property: r'timezoneId',
+        wildcard: pattern,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      timezoneIdIsEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.equalTo(
+        property: r'timezoneId',
+        value: '',
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      timezoneIdIsNotEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.greaterThan(
+        property: r'timezoneId',
+        value: '',
       ));
     });
   }
@@ -4900,6 +5194,19 @@ extension AlarmModelQuerySortBy
     });
   }
 
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy> sortByIsTimezoneEnabled() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'isTimezoneEnabled', Sort.asc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
+      sortByIsTimezoneEnabledDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'isTimezoneEnabled', Sort.desc);
+    });
+  }
+
   QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy> sortByIsWeatherEnabled() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'isWeatherEnabled', Sort.asc);
@@ -5163,6 +5470,20 @@ extension AlarmModelQuerySortBy
     });
   }
 
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
+      sortBySmartControlCombinationType() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'smartControlCombinationType', Sort.asc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
+      sortBySmartControlCombinationTypeDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'smartControlCombinationType', Sort.desc);
+    });
+  }
+
   QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy> sortBySnoozeDuration() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'snoozeDuration', Sort.asc);
@@ -5213,6 +5534,32 @@ extension AlarmModelQuerySortBy
       sortBySunriseIntensityDesc() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'sunriseIntensity', Sort.desc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
+      sortByTargetTimezoneOffset() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetTimezoneOffset', Sort.asc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
+      sortByTargetTimezoneOffsetDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetTimezoneOffset', Sort.desc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy> sortByTimezoneId() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'timezoneId', Sort.asc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy> sortByTimezoneIdDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'timezoneId', Sort.desc);
     });
   }
 
@@ -5561,6 +5908,19 @@ extension AlarmModelQuerySortThenBy
     });
   }
 
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy> thenByIsTimezoneEnabled() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'isTimezoneEnabled', Sort.asc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
+      thenByIsTimezoneEnabledDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'isTimezoneEnabled', Sort.desc);
+    });
+  }
+
   QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy> thenByIsWeatherEnabled() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'isWeatherEnabled', Sort.asc);
@@ -5836,6 +6196,20 @@ extension AlarmModelQuerySortThenBy
     });
   }
 
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
+      thenBySmartControlCombinationType() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'smartControlCombinationType', Sort.asc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
+      thenBySmartControlCombinationTypeDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'smartControlCombinationType', Sort.desc);
+    });
+  }
+
   QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy> thenBySnoozeDuration() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'snoozeDuration', Sort.asc);
@@ -5886,6 +6260,32 @@ extension AlarmModelQuerySortThenBy
       thenBySunriseIntensityDesc() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'sunriseIntensity', Sort.desc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
+      thenByTargetTimezoneOffset() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetTimezoneOffset', Sort.asc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
+      thenByTargetTimezoneOffsetDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetTimezoneOffset', Sort.desc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy> thenByTimezoneId() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'timezoneId', Sort.asc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy> thenByTimezoneIdDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'timezoneId', Sort.desc);
     });
   }
 
@@ -6091,6 +6491,13 @@ extension AlarmModelQueryWhereDistinct
     });
   }
 
+  QueryBuilder<AlarmModel, AlarmModel, QDistinct>
+      distinctByIsTimezoneEnabled() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'isTimezoneEnabled');
+    });
+  }
+
   QueryBuilder<AlarmModel, AlarmModel, QDistinct> distinctByIsWeatherEnabled() {
     return QueryBuilder.apply(this, (query) {
       return query.addDistinctBy(r'isWeatherEnabled');
@@ -6239,6 +6646,13 @@ extension AlarmModelQueryWhereDistinct
     });
   }
 
+  QueryBuilder<AlarmModel, AlarmModel, QDistinct>
+      distinctBySmartControlCombinationType() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'smartControlCombinationType');
+    });
+  }
+
   QueryBuilder<AlarmModel, AlarmModel, QDistinct> distinctBySnoozeDuration() {
     return QueryBuilder.apply(this, (query) {
       return query.addDistinctBy(r'snoozeDuration');
@@ -6261,6 +6675,20 @@ extension AlarmModelQueryWhereDistinct
   QueryBuilder<AlarmModel, AlarmModel, QDistinct> distinctBySunriseIntensity() {
     return QueryBuilder.apply(this, (query) {
       return query.addDistinctBy(r'sunriseIntensity');
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QDistinct>
+      distinctByTargetTimezoneOffset() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'targetTimezoneOffset');
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QDistinct> distinctByTimezoneId(
+      {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'timezoneId', caseSensitive: caseSensitive);
     });
   }
 
@@ -6452,6 +6880,12 @@ extension AlarmModelQueryProperty
     });
   }
 
+  QueryBuilder<AlarmModel, bool, QQueryOperations> isTimezoneEnabledProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'isTimezoneEnabled');
+    });
+  }
+
   QueryBuilder<AlarmModel, bool, QQueryOperations> isWeatherEnabledProperty() {
     return QueryBuilder.apply(this, (query) {
       return query.addPropertyName(r'isWeatherEnabled');
@@ -6589,6 +7023,13 @@ extension AlarmModelQueryProperty
     });
   }
 
+  QueryBuilder<AlarmModel, int, QQueryOperations>
+      smartControlCombinationTypeProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'smartControlCombinationType');
+    });
+  }
+
   QueryBuilder<AlarmModel, int, QQueryOperations> snoozeDurationProperty() {
     return QueryBuilder.apply(this, (query) {
       return query.addPropertyName(r'snoozeDuration');
@@ -6611,6 +7052,19 @@ extension AlarmModelQueryProperty
       sunriseIntensityProperty() {
     return QueryBuilder.apply(this, (query) {
       return query.addPropertyName(r'sunriseIntensity');
+    });
+  }
+
+  QueryBuilder<AlarmModel, int, QQueryOperations>
+      targetTimezoneOffsetProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'targetTimezoneOffset');
+    });
+  }
+
+  QueryBuilder<AlarmModel, String, QQueryOperations> timezoneIdProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'timezoneId');
     });
   }
 

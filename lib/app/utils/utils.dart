@@ -750,20 +750,64 @@ class Utils {
     return null;
   }
 
+  static List<String> _canonicalOffsetDetails(List<Map>? offsetDetails) {
+    if (offsetDetails == null || offsetDetails.isEmpty) {
+      return const [];
+    }
+    final normalized = <String>[];
+    for (final entry in offsetDetails) {
+      if (entry.isEmpty) continue;
+      final userId = entry['userId']?.toString() ?? '';
+      if (userId.isEmpty &&
+          !entry.containsKey('offsetDuration') &&
+          !entry.containsKey('offsettedTime') &&
+          !entry.containsKey('isOffsetBefore')) {
+        continue;
+      }
+      final duration = entry['offsetDuration'] is num
+          ? (entry['offsetDuration'] as num).toInt()
+          : 0;
+      final isBefore = entry['isOffsetBefore'] is bool
+          ? entry['isOffsetBefore'] as bool
+          : true;
+      final offsettedTime = entry['offsettedTime']?.toString() ?? '';
+      normalized.add('$userId|$duration|$isBefore|$offsettedTime');
+    }
+    normalized.sort();
+    return normalized;
+  }
+
   /// Returns whether [a] and [b] represent the same schedule-defining fields
-  /// so deferred retries and stale-refresh guards never overwrite newer edits.
+  /// (including timezone settings and all shared-member offsets) so deferred
+  /// retries and stale-refresh guards never overwrite newer edits.
   static bool hasMatchingAlarmSchedule(AlarmModel a, AlarmModel b) {
     if (a.alarmTime != b.alarmTime ||
         a.minutesSinceMidnight != b.minutesSinceMidnight ||
         a.alarmDate != b.alarmDate ||
         a.ringOn != b.ringOn ||
         a.isSharedAlarmEnabled != b.isSharedAlarmEnabled ||
+        a.isTimezoneEnabled != b.isTimezoneEnabled ||
+        a.timezoneId != b.timezoneId ||
+        a.targetTimezoneOffset != b.targetTimezoneOffset ||
+        (a.mainAlarmTime ?? '') != (b.mainAlarmTime ?? '') ||
         a.days.length != b.days.length) {
       return false;
     }
     for (int i = 0; i < a.days.length; i++) {
       if (a.days[i] != b.days[i]) {
         return false;
+      }
+    }
+    if (a.isSharedAlarmEnabled) {
+      final aOffsets = _canonicalOffsetDetails(a.offsetDetails);
+      final bOffsets = _canonicalOffsetDetails(b.offsetDetails);
+      if (aOffsets.length != bOffsets.length) {
+        return false;
+      }
+      for (int i = 0; i < aOffsets.length; i++) {
+        if (aOffsets[i] != bOffsets[i]) {
+          return false;
+        }
       }
     }
     return true;

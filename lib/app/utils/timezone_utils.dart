@@ -613,9 +613,34 @@ class TimezoneUtils {
     );
   }
 
+  /// Extracts the saved offset settings for [userId] from [offsetDetails].
+  static ({int offsetDuration, bool isOffsetBefore})? extractMemberOffset(
+    List<Map>? offsetDetails,
+    String userId,
+  ) {
+    if (offsetDetails == null || userId.isEmpty) {
+      return null;
+    }
+    for (final entry in offsetDetails) {
+      if (entry['userId']?.toString() != userId) {
+        continue;
+      }
+      final rawDuration = entry['offsetDuration'];
+      final duration = rawDuration is num
+          ? rawDuration.toInt()
+          : int.tryParse(rawDuration?.toString() ?? '') ?? 0;
+      final rawIsBefore = entry['isOffsetBefore'];
+      final isBefore = rawIsBefore is bool
+          ? rawIsBefore
+          : (rawIsBefore is int ? rawIsBefore == 1 : true);
+      return (offsetDuration: duration, isOffsetBefore: isBefore);
+    }
+    return null;
+  }
+
   /// Resolves the effective local occurrence plus optional shared-alarm offset,
   /// deriving the persisted `alarmDate` and `ringOn` from the offset occurrence
-  /// when an offset shifts across midnight.
+  /// when an offset shifts across midnight or into/out of the pending window.
   static ({
     DateTime baseDateTime,
     DateTime effectiveDateTime,
@@ -682,8 +707,9 @@ class TimezoneUtils {
       offsetDateTime.month,
       offsetDateTime.day,
     );
+    final explicitDateIntent = isFutureDate || base.ringOn;
     final resolvedRingOn = offsetDateOnly.isAfter(todayOnly) ||
-        (base.ringOn && !offsetDateTime.isBefore(nowMinute));
+        (explicitDateIntent && !offsetDateTime.isBefore(nowMinute));
     return (
       baseDateTime: baseOnDate,
       effectiveDateTime: offsetDateTime,
@@ -692,9 +718,9 @@ class TimezoneUtils {
     );
   }
 
-  /// Restores target-timezone editor fields (`selectedDate`, `selectedTime`,
+  /// Restores editor schedule fields (`selectedDate`, `selectedTime`,
   /// `isFutureDate`) from persisted local scheduling fields so opening and
-  /// re-saving an existing timezone-enabled alarm never double-converts it.
+  /// re-saving shared or timezone-enabled alarms never shifts dates or double-converts.
   static ({DateTime selectedDate, DateTime selectedTime, bool isFutureDate})
       restoreEditorScheduleFromLocal({
     required DateTime? storedAlarmDate,
@@ -729,20 +755,22 @@ class TimezoneUtils {
             storedAlarmDate.day,
           )
         : todayOnly;
+    final storedEffectiveLocal = DateTime(
+      localDateOnly.year,
+      localDateOnly.month,
+      localDateOnly.day,
+      storedAlarmTime.hour,
+      storedAlarmTime.minute,
+    );
+    final hasPendingStoredOverride = localDateOnly.isAfter(todayOnly) ||
+        (storedRingOn && !storedEffectiveLocal.isBefore(nowMinute));
 
     DateTime baseLocalDateTime;
     if (isSharedAlarmEnabled) {
-      final userEffectiveLocal = DateTime(
-        localDateOnly.year,
-        localDateOnly.month,
-        localDateOnly.day,
-        storedAlarmTime.hour,
-        storedAlarmTime.minute,
-      );
       if (offsetDuration > 0) {
         final unoffset = isOffsetBefore
-            ? userEffectiveLocal.add(Duration(minutes: offsetDuration))
-            : userEffectiveLocal.subtract(Duration(minutes: offsetDuration));
+            ? storedEffectiveLocal.add(Duration(minutes: offsetDuration))
+            : storedEffectiveLocal.subtract(Duration(minutes: offsetDuration));
         if (storedMainAlarmTime == null ||
             (unoffset.hour == storedMainAlarmTime.hour &&
                 unoffset.minute == storedMainAlarmTime.minute)) {
@@ -767,23 +795,26 @@ class TimezoneUtils {
         );
       }
     } else {
-      baseLocalDateTime = DateTime(
-        localDateOnly.year,
-        localDateOnly.month,
-        localDateOnly.day,
-        storedAlarmTime.hour,
-        storedAlarmTime.minute,
-      );
+      baseLocalDateTime = storedEffectiveLocal;
     }
+
+    final baseDateOnly = DateTime(
+      baseLocalDateTime.year,
+      baseLocalDateTime.month,
+      baseLocalDateTime.day,
+    );
+    final restoredLocalDate =
+        (storedAlarmDate == null && baseDateOnly.isBefore(todayOnly))
+            ? todayOnly
+            : baseDateOnly;
 
     if (!isTimezoneEnabled ||
         targetTimezoneId.isEmpty ||
         localTimezoneId.isEmpty) {
       return (
-        selectedDate: localDateOnly,
+        selectedDate: restoredLocalDate,
         selectedTime: baseLocalDateTime,
-        isFutureDate: localDateOnly.isAfter(todayOnly) ||
-            (storedRingOn && !baseLocalDateTime.isBefore(nowMinute)),
+        isFutureDate: hasPendingStoredOverride,
       );
     }
 
@@ -799,19 +830,17 @@ class TimezoneUtils {
         restoredTarget.month,
         restoredTarget.day,
       );
-      final resolvedRingOn = restoredDateOnly.isAfter(todayOnly) ||
-          (storedRingOn && !baseLocalDateTime.isBefore(nowMinute));
       return (
         selectedDate: restoredDateOnly,
         selectedTime: restoredTarget,
-        isFutureDate: resolvedRingOn,
+        isFutureDate: hasPendingStoredOverride,
       );
     } catch (e) {
       debugPrint('Error restoring target timezone schedule: $e');
       return (
-        selectedDate: localDateOnly,
+        selectedDate: restoredLocalDate,
         selectedTime: baseLocalDateTime,
-        isFutureDate: storedRingOn,
+        isFutureDate: hasPendingStoredOverride,
       );
     }
   }

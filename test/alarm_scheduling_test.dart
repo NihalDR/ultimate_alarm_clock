@@ -1,8 +1,44 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
 import 'package:ultimate_alarm_clock/app/data/models/alarm_model.dart';
+import 'package:ultimate_alarm_clock/app/data/models/user_model.dart';
+import 'package:ultimate_alarm_clock/app/data/providers/firestore_provider.dart';
+import 'package:ultimate_alarm_clock/app/data/providers/get_storage_provider.dart';
+import 'package:ultimate_alarm_clock/app/data/providers/isar_provider.dart';
+import 'package:ultimate_alarm_clock/app/modules/addOrUpdateAlarm/controllers/add_or_update_alarm_controller.dart';
+import 'package:ultimate_alarm_clock/app/modules/home/controllers/home_controller.dart';
+import 'package:ultimate_alarm_clock/app/modules/settings/controllers/settings_controller.dart';
+import 'package:ultimate_alarm_clock/app/modules/settings/controllers/theme_controller.dart';
+import 'package:timezone/timezone.dart' as tz;
 import 'package:ultimate_alarm_clock/app/utils/timezone_utils.dart';
 import 'package:ultimate_alarm_clock/app/utils/utils.dart';
+
+class _TestGetStorageProvider extends GetStorageProvider {
+  @override
+  Future<GetStorageProvider> init() async => this;
+}
+
+class _TestThemeController extends ThemeController {
+  @override
+  // ignore: must_call_super
+  void onInit() {}
+}
+
+class _TestHomeController extends HomeController {
+  @override
+  // ignore: must_call_super
+  void onInit() {}
+}
+
+class _TestSettingsController extends SettingsController {
+  @override
+  // ignore: must_call_super
+  void onInit() {}
+}
 
 AlarmModel _buildAlarm({
   required String id,
@@ -1358,6 +1394,409 @@ void main() {
     );
 
     test(
+      'preserves ringOn when shared after-offset pushes past base time ahead of now',
+      () {
+        // June 9 02:30 UTC converts to June 8 22:30 in New York; at 23:00 local,
+        // the base alone passed, but a +60m after-offset puts it at 23:30 ahead of now.
+        final pendingAfterOffset = TimezoneUtils.resolveScheduleWithOffset(
+          selectedTime: DateTime(2026, 6, 9, 2, 30),
+          selectedDate: DateTime(2026, 6, 9),
+          isFutureDate: true,
+          isTimezoneEnabled: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'America/New_York',
+          applyOffset: true,
+          offsetDuration: 60,
+          isOffsetBefore: false,
+          now: DateTime(2026, 6, 8, 23, 0),
+        );
+        expect(pendingAfterOffset.baseDateTime, DateTime(2026, 6, 8, 22, 30));
+        expect(
+          pendingAfterOffset.effectiveDateTime,
+          DateTime(2026, 6, 8, 23, 30),
+        );
+        expect(pendingAfterOffset.date, DateTime(2026, 6, 8));
+        expect(pendingAfterOffset.ringOn, isTrue);
+
+        final tuesdayOnlyWithMondayOverride = _buildAlarm(
+          id: 'ny-shared-offset-pending',
+          hour: pendingAfterOffset.effectiveDateTime.hour,
+          minute: pendingAfterOffset.effectiveDateTime.minute,
+          days: [false, true, false, false, false, false, false],
+          alarmDate: pendingAfterOffset.date.toString().substring(0, 11),
+          ringOn: pendingAfterOffset.ringOn,
+        );
+        expect(
+          Utils.getNextOccurrenceDateTime(
+            tuesdayOnlyWithMondayOverride,
+            now: DateTime(2026, 6, 8, 23, 0),
+            treatCurrentMinuteAsPassed: true,
+          ),
+          DateTime(2026, 6, 8, 23, 30),
+        );
+
+        // +15m leaves effective occurrence at 22:45 (still past 23:00) -> falls through.
+        final stillPassed = TimezoneUtils.resolveScheduleWithOffset(
+          selectedTime: DateTime(2026, 6, 9, 2, 30),
+          selectedDate: DateTime(2026, 6, 9),
+          isFutureDate: true,
+          isTimezoneEnabled: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'America/New_York',
+          applyOffset: true,
+          offsetDuration: 15,
+          isOffsetBefore: false,
+          now: DateTime(2026, 6, 8, 23, 0),
+        );
+        expect(stillPassed.ringOn, isFalse);
+      },
+    );
+
+    test(
+      'restores base date for shared midnight-rollover alarms with timezone conversion off',
+      () {
+        final saved = TimezoneUtils.resolveScheduleWithOffset(
+          selectedTime: DateTime(2026, 6, 8, 23, 45),
+          selectedDate: DateTime(2026, 6, 8),
+          isFutureDate: false,
+          isTimezoneEnabled: false,
+          targetTimezoneId: '',
+          localTimezoneId: '',
+          applyOffset: true,
+          offsetDuration: 30,
+          isOffsetBefore: false,
+          now: DateTime(2026, 6, 8, 21, 0),
+        );
+        expect(saved.effectiveDateTime, DateTime(2026, 6, 9, 0, 15));
+        expect(saved.date, DateTime(2026, 6, 9));
+        expect(saved.ringOn, isTrue);
+
+        final restored = TimezoneUtils.restoreEditorScheduleFromLocal(
+          storedAlarmDate: saved.date,
+          storedAlarmTime: TimeOfDay.fromDateTime(saved.effectiveDateTime),
+          storedMainAlarmTime: TimeOfDay.fromDateTime(saved.baseDateTime),
+          isSharedAlarmEnabled: true,
+          offsetDuration: 30,
+          isOffsetBefore: false,
+          storedRingOn: saved.ringOn,
+          isTimezoneEnabled: false,
+          targetTimezoneId: '',
+          localTimezoneId: '',
+          now: DateTime(2026, 6, 8, 21, 0),
+        );
+        expect(restored.selectedDate, DateTime(2026, 6, 8));
+        expect(restored.selectedTime.hour, 23);
+        expect(restored.selectedTime.minute, 45);
+        expect(restored.isFutureDate, isTrue);
+
+        final resaved = TimezoneUtils.resolveScheduleWithOffset(
+          selectedTime: restored.selectedTime,
+          selectedDate: restored.selectedDate,
+          isFutureDate: restored.isFutureDate,
+          isTimezoneEnabled: false,
+          targetTimezoneId: '',
+          localTimezoneId: '',
+          applyOffset: true,
+          offsetDuration: 30,
+          isOffsetBefore: false,
+          now: DateTime(2026, 6, 8, 21, 0),
+        );
+        expect(resaved.effectiveDateTime, DateTime(2026, 6, 9, 0, 15));
+        expect(resaved.date, DateTime(2026, 6, 9));
+        expect(resaved.ringOn, isTrue);
+      },
+    );
+
+    test(
+      'preserves pending ringOn when reopening between base time and offset time and re-saving',
+      () {
+        final monday = DateTime(2026, 12, 7); // Monday
+        final saved = TimezoneUtils.resolveScheduleWithOffset(
+          selectedTime: DateTime(2026, 12, 7, 10, 10),
+          selectedDate: monday,
+          isFutureDate: true,
+          isTimezoneEnabled: false,
+          targetTimezoneId: '',
+          localTimezoneId: '',
+          applyOffset: true,
+          offsetDuration: 30,
+          isOffsetBefore: false,
+          now: DateTime(2026, 12, 7, 9, 0),
+        );
+        expect(saved.effectiveDateTime, DateTime(2026, 12, 7, 10, 40));
+        expect(saved.ringOn, isTrue);
+
+        // Reopen at 10:20 (after 10:10 base, before 10:40 effective).
+        final reopened = TimezoneUtils.restoreEditorScheduleFromLocal(
+          storedAlarmDate: saved.date,
+          storedAlarmTime: TimeOfDay.fromDateTime(saved.effectiveDateTime),
+          storedMainAlarmTime: TimeOfDay.fromDateTime(saved.baseDateTime),
+          isSharedAlarmEnabled: true,
+          offsetDuration: 30,
+          isOffsetBefore: false,
+          storedRingOn: saved.ringOn,
+          isTimezoneEnabled: false,
+          targetTimezoneId: '',
+          localTimezoneId: '',
+          now: DateTime(2026, 12, 7, 10, 20),
+        );
+        expect(reopened.isFutureDate, isTrue);
+        expect(reopened.selectedDate, DateTime(2026, 12, 7));
+        expect(reopened.selectedTime.hour, 10);
+        expect(reopened.selectedTime.minute, 10);
+
+        final resaved = TimezoneUtils.resolveScheduleWithOffset(
+          selectedTime: reopened.selectedTime,
+          selectedDate: reopened.selectedDate,
+          isFutureDate: reopened.isFutureDate,
+          isTimezoneEnabled: false,
+          targetTimezoneId: '',
+          localTimezoneId: '',
+          applyOffset: true,
+          offsetDuration: 30,
+          isOffsetBefore: false,
+          now: DateTime(2026, 12, 7, 10, 20),
+        );
+        expect(resaved.ringOn, isTrue);
+        expect(resaved.effectiveDateTime, DateTime(2026, 12, 7, 10, 40));
+
+        // Tuesday-only repeat must still ring Monday 10:40 rather than skipping to Tuesday.
+        final tuesdayRepeatAlarm = _buildAlarm(
+          id: 'between-base-and-offset',
+          hour: resaved.effectiveDateTime.hour,
+          minute: resaved.effectiveDateTime.minute,
+          days: [false, true, false, false, false, false, false],
+          alarmDate: resaved.date.toString().substring(0, 11),
+          ringOn: resaved.ringOn,
+        );
+        expect(
+          Utils.getNextOccurrenceDateTime(
+            tuesdayRepeatAlarm,
+            now: DateTime(2026, 12, 7, 10, 20),
+            treatCurrentMinuteAsPassed: true,
+          ),
+          DateTime(2026, 12, 7, 10, 40),
+        );
+      },
+    );
+
+    test(
+      'shared alarm decoder + editor controller preserves 30-min offset and midnight occurrence on label-only Update and ignores late init over user edits',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        Get.reset();
+        final previousTzLocal = tz.local;
+        final completer = Completer<String?>();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('ulticlock'),
+          (call) async {
+            if (call.method == 'getDeviceTimezone') {
+              return completer.future;
+            }
+            return null;
+          },
+        );
+
+        try {
+          Get.put<GetStorageProvider>(_TestGetStorageProvider());
+          Get.put<ThemeController>(_TestThemeController());
+          final home = Get.put<HomeController>(_TestHomeController());
+          Get.put<SettingsController>(_TestSettingsController());
+
+          home.userModel.value = UserModel(
+            id: 'member-b',
+            fullName: 'Member B',
+            firstName: 'Member',
+            lastName: 'B',
+            email: 'b@example.com',
+          );
+
+          // Simulate decoded shared alarm record (e.g. from Firestore map/snapshot)
+          // where Monday 23:45 IST + 30m after-offset stored Tuesday 00:15 for member-b.
+          final decodedShared = AlarmModel.fromMap({
+            'firestoreId': 'shared-doc-1',
+            'alarmID': 'shared-local-1',
+            'ownerId': 'owner-a',
+            'ownerName': 'Owner A',
+            'lastEditedUserId': 'owner-a',
+            'mutexLock': true,
+            'isSharedAlarmEnabled': true,
+            'sharedUserIds': ['member-b'],
+            'mainAlarmTime': '23:45',
+            'alarmTime': '00:15',
+            'minutesSinceMidnight': 15,
+            'days': [true, false, false, false, false, false, false],
+            'alarmDate': '2026-06-09 ',
+            'ringOn': true,
+            'isTimezoneEnabled': false,
+            'timezoneId': '',
+            'label': 'Original Label',
+            'offsetDetails': {
+              'member-b': {
+                'offsetDuration': 30,
+                'isOffsetBefore': false,
+                'offsettedTime': '00:15',
+              },
+            },
+          });
+
+          // Simulate AlarmModel.fromDocumentSnapshot member projection
+          final memberOffset = TimezoneUtils.extractMemberOffset(
+            decodedShared.offsetDetails,
+            'member-b',
+          );
+          expect(memberOffset, isNotNull);
+          expect(memberOffset!.offsetDuration, 30);
+          expect(memberOffset.isOffsetBefore, isFalse);
+
+          Get.testMode = true;
+          // 1. Test label-only Update with timezone conversion off
+          final controller = AddOrUpdateAlarmController();
+          controller.alarmRecord.value = decodedShared;
+          controller.userModel.value = home.userModel.value;
+          controller.userId.value = 'member-b';
+          controller.isSharedAlarmEnabled.value = true;
+          controller.loadSharedScheduleFromAlarm(decodedShared);
+          expect(controller.offsetDuration.value, 30);
+          expect(controller.isOffsetBefore.value, isFalse);
+
+          controller.label.value = 'Updated Label Only';
+          controller.repeatDays.assignAll(decodedShared.days);
+          controller.applyStoredScheduleRestoration(
+            localTimezoneId: '',
+            now: DateTime(2026, 6, 8, 21, 0),
+          );
+          expect(controller.selectedDate.value, DateTime(2026, 6, 8));
+          expect(controller.selectedTime.value.hour, 23);
+          expect(controller.selectedTime.value.minute, 45);
+          expect(controller.isFutureDate.value, isTrue);
+
+          final updated = controller.updatedAlarmModel(
+            now: DateTime(2026, 6, 8, 21, 0),
+          );
+          final updatedMemberOffset = TimezoneUtils.extractMemberOffset(
+            updated.offsetDetails,
+            'member-b',
+          );
+          expect(updated.label, 'Updated Label Only');
+          expect(updatedMemberOffset?.offsetDuration, 30);
+          expect(updatedMemberOffset?.isOffsetBefore, isFalse);
+          expect(updated.mainAlarmTime, '23:45');
+          expect(updated.alarmTime, '23:45');
+          expect(updated.alarmDate.trim(), '2026-06-09');
+          expect(updated.ringOn, isTrue);
+
+          final memberEntry = updated.offsetDetails!.firstWhere(
+            (e) => e['userId'] == 'member-b',
+          );
+          expect(memberEntry['offsettedTime'], '00:15');
+
+          // 2. Test late initializeTimezone() restores unedited schedule cleanly
+          // and never overwrites a user edit made while getDeviceTimezone is pending
+          final restoreCompleter = Completer<String?>();
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+            const MethodChannel('ulticlock'),
+            (call) async {
+              if (call.method == 'getDeviceTimezone') {
+                return restoreCompleter.future;
+              }
+              return null;
+            },
+          );
+
+          final uneditedController = AddOrUpdateAlarmController();
+          uneditedController.alarmRecord.value = AlarmModel.fromMap({
+            'alarmID': 'tz-unedited',
+            'alarmTime': '13:30',
+            'mainAlarmTime': '13:30',
+            'minutesSinceMidnight': 810,
+            'days': List<bool>.filled(7, false),
+            'alarmDate': '2026-06-08 ',
+            'ringOn': false,
+            'isTimezoneEnabled': true,
+            'timezoneId': 'UTC',
+          });
+          uneditedController.isTimezoneEnabled.value = true;
+          uneditedController.selectedTimezoneId.value = 'UTC';
+          uneditedController.selectedDate.value = DateTime(2026, 6, 8);
+          uneditedController.selectedTime.value = DateTime(2026, 6, 8, 13, 30);
+          uneditedController.initialValues['selectedTime'] =
+              uneditedController.selectedTime.value;
+          uneditedController.initialValues['selectedDate'] =
+              uneditedController.selectedDate.value;
+          uneditedController.addListeners();
+
+          final uneditedFuture = uneditedController.initializeTimezone(
+            isExistingAlarm: true,
+          );
+          restoreCompleter.complete('Asia/Kolkata');
+          await uneditedFuture;
+          await Future<void>.delayed(Duration.zero);
+
+          expect(uneditedController.selectedTime.value.hour, 8);
+          expect(uneditedController.selectedTime.value.minute, 0);
+          expect(uneditedController.changedFields['selectedTime'], isFalse);
+          expect(uneditedController.changedFields['selectedDate'], isFalse);
+          expect(uneditedController.isScheduleReady.value, isTrue);
+
+          final lateEditCompleter = Completer<String?>();
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+            const MethodChannel('ulticlock'),
+            (call) async {
+              if (call.method == 'getDeviceTimezone') {
+                return lateEditCompleter.future;
+              }
+              return null;
+            },
+          );
+
+          final tzController = AddOrUpdateAlarmController();
+          tzController.alarmRecord.value = AlarmModel.fromMap({
+            'alarmID': 'tz-late-edit',
+            'alarmTime': '13:30',
+            'mainAlarmTime': '13:30',
+            'minutesSinceMidnight': 810,
+            'days': List<bool>.filled(7, false),
+            'alarmDate': '2026-06-08 ',
+            'ringOn': false,
+            'isTimezoneEnabled': true,
+            'timezoneId': 'UTC',
+          });
+          tzController.isTimezoneEnabled.value = true;
+          tzController.selectedTimezoneId.value = 'UTC';
+          tzController.selectedDate.value = DateTime(2026, 6, 8);
+          tzController.selectedTime.value = DateTime(2026, 6, 8, 13, 30);
+          tzController.initialValues['selectedTime'] =
+              tzController.selectedTime.value;
+          tzController.initialValues['selectedDate'] =
+              tzController.selectedDate.value;
+          tzController.addListeners();
+
+          final initFuture = tzController.initializeTimezone(
+            isExistingAlarm: true,
+          );
+          final userEditedTime = DateTime(2026, 6, 8, 9, 45);
+          tzController.selectedTime.value = userEditedTime;
+          await Future<void>.delayed(Duration.zero);
+          lateEditCompleter.complete('Asia/Kolkata');
+          await initFuture;
+
+          expect(tzController.selectedTime.value, userEditedTime);
+          expect(tzController.changedFields['selectedTime'], isTrue);
+          expect(tzController.isScheduleReady.value, isTrue);
+        } finally {
+          tz.setLocalLocation(previousTzLocal);
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(const MethodChannel('ulticlock'), null);
+          Get.reset();
+        }
+      },
+    );
+
+    test(
       'validates system timezone IDs without forcing hardcoded fallback',
       () {
         expect(
@@ -1432,5 +1871,444 @@ void main() {
       );
       expect(Utils.hasMatchingAlarmSchedule(editedTime, snapshot), isFalse);
     });
+
+    test(
+      'rejects retries when timezone settings or any shared member offset changes',
+      () {
+        final londonDeviceSnapshot = AlarmModel.fromMap({
+          'alarmID': 'tz-edit-check',
+          'alarmTime': '08:00',
+          'mainAlarmTime': '08:00',
+          'minutesSinceMidnight': 480,
+          'days': [true, false, false, false, false, false, false],
+          'alarmDate': '2026-12-07 ',
+          'ringOn': true,
+          'isTimezoneEnabled': false,
+          'timezoneId': 'Europe/London',
+        });
+        final switchedToUtcWinter = AlarmModel.fromMap({
+          'alarmID': 'tz-edit-check',
+          'alarmTime': '08:00',
+          'mainAlarmTime': '08:00',
+          'minutesSinceMidnight': 480,
+          'days': [true, false, false, false, false, false, false],
+          'alarmDate': '2026-12-07 ',
+          'ringOn': true,
+          'isTimezoneEnabled': true,
+          'timezoneId': 'UTC',
+        });
+        expect(
+          Utils.hasMatchingAlarmSchedule(
+            switchedToUtcWinter,
+            londonDeviceSnapshot,
+          ),
+          isFalse,
+        );
+
+        final sharedA = AlarmModel.fromMap({
+          'firestoreId': 'shared-1',
+          'alarmID': 'shared-1',
+          'alarmTime': '08:00',
+          'mainAlarmTime': '08:00',
+          'minutesSinceMidnight': 480,
+          'days': List<bool>.filled(7, false),
+          'isSharedAlarmEnabled': true,
+          'offsetDetails': {
+            'user-a': {
+              'offsetDuration': 0,
+              'isOffsetBefore': true,
+              'offsettedTime': '08:00',
+            },
+            'user-b': {
+              'offsetDuration': 15,
+              'isOffsetBefore': false,
+              'offsettedTime': '08:15',
+            },
+          },
+        });
+        final sharedReorderedSameOffsets = AlarmModel.fromMap({
+          'firestoreId': 'shared-1',
+          'alarmID': 'shared-1',
+          'alarmTime': '08:00',
+          'mainAlarmTime': '08:00',
+          'minutesSinceMidnight': 480,
+          'days': List<bool>.filled(7, false),
+          'isSharedAlarmEnabled': true,
+          'offsetDetails': [
+            {
+              'userId': 'user-b',
+              'offsetDuration': 15,
+              'isOffsetBefore': false,
+              'offsettedTime': '08:15',
+            },
+            {
+              'userId': 'user-a',
+              'offsetDuration': 0,
+              'isOffsetBefore': true,
+              'offsettedTime': '08:00',
+            },
+          ],
+        });
+        final sharedMemberBEditedOffset = AlarmModel.fromMap({
+          'firestoreId': 'shared-1',
+          'alarmID': 'shared-1',
+          'alarmTime': '08:00',
+          'mainAlarmTime': '08:00',
+          'minutesSinceMidnight': 480,
+          'days': List<bool>.filled(7, false),
+          'isSharedAlarmEnabled': true,
+          'offsetDetails': {
+            'user-a': {
+              'offsetDuration': 0,
+              'isOffsetBefore': true,
+              'offsettedTime': '08:00',
+            },
+            'user-b': {
+              'offsetDuration': 30,
+              'isOffsetBefore': false,
+              'offsettedTime': '08:30',
+            },
+          },
+        });
+
+        expect(
+          Utils.hasMatchingAlarmSchedule(sharedReorderedSameOffsets, sharedA),
+          isTrue,
+        );
+        expect(
+          Utils.hasMatchingAlarmSchedule(sharedMemberBEditedOffset, sharedA),
+          isFalse,
+        );
+      },
+    );
+  });
+
+  group('SQLite reconciliation & ignored shared candidate selection', () {
+    test(
+      'IsarDb.reconcileLocalAlarmSqliteDisable distinguishes absent/disabled rows from mismatched enabled edits',
+      () async {
+        final snapshot = _buildAlarm(
+          id: 'local-sqlite-1',
+          hour: 8,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2026-12-07 ',
+          ringOn: true,
+          isEnabled: false,
+        );
+
+        // 1. Absent SQLite row counts as committed (nothing eligible to ring)
+        final absentResult = await IsarDb.reconcileLocalAlarmSqliteDisable(
+          expectedSnapshot: snapshot,
+          updateMatchingRow: () async => 0,
+          queryRowsByAlarmId: () async => [],
+          readCurrentIsarAlarm: () async => snapshot,
+          reconcileMirrorRow: (_) async => 0,
+        );
+        expect(absentResult.sqliteCommitted, isTrue);
+        expect(absentResult.conflicted, isFalse);
+
+        // 2. Enabled SQLite row with stale schedule + matching disabled Isar -> reconciles mirror
+        var reconciledToTime = '';
+        var sqliteRows = <Map<String, Object?>>[
+          {'isEnabled': 1, 'minutesSinceMidnight': 420},
+        ];
+        final staleMirrorResult = await IsarDb.reconcileLocalAlarmSqliteDisable(
+          expectedSnapshot: snapshot,
+          updateMatchingRow: () async => 0,
+          queryRowsByAlarmId: () async => sqliteRows,
+          readCurrentIsarAlarm: () async => snapshot,
+          reconcileMirrorRow: (liveIsar) async {
+            reconciledToTime = liveIsar.alarmTime;
+            sqliteRows = [
+              {'isEnabled': 0, 'minutesSinceMidnight': 480},
+            ];
+            return 1;
+          },
+        );
+        expect(staleMirrorResult.sqliteCommitted, isTrue);
+        expect(staleMirrorResult.conflicted, isFalse);
+        expect(reconciledToTime, '08:00');
+
+        // 3. Enabled SQLite row with newer Isar edit -> reports conflict without overwriting
+        final newerIsarEdit = _buildAlarm(
+          id: 'local-sqlite-1',
+          hour: 9,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2026-12-07 ',
+          ringOn: true,
+          isEnabled: true,
+        );
+        var overwrote = false;
+        final conflictResult = await IsarDb.reconcileLocalAlarmSqliteDisable(
+          expectedSnapshot: snapshot,
+          updateMatchingRow: () async => 0,
+          queryRowsByAlarmId: () async => [
+            {'isEnabled': 1, 'minutesSinceMidnight': 540},
+          ],
+          readCurrentIsarAlarm: () async => newerIsarEdit,
+          reconcileMirrorRow: (_) async {
+            overwrote = true;
+            return 1;
+          },
+        );
+        expect(conflictResult.sqliteCommitted, isFalse);
+        expect(conflictResult.conflicted, isTrue);
+        expect(overwrote, isFalse);
+      },
+    );
+
+    test(
+      'FirestoreDb.reconcileSharedAlarmSqliteDisable refuses mismatch overwrite before Firestore confirms and reconciles after',
+      () async {
+        var rows = <Map<String, Object?>>[
+          {'isEnabled': 1},
+        ];
+        var reconciled = false;
+
+        final beforeFirestoreConfirm =
+            await FirestoreDb.reconcileSharedAlarmSqliteDisable(
+          allowScheduleMismatchReconcile: false,
+          updateMatchingRows: () async => 0,
+          queryEnabledRows: () async => rows,
+          reconcileMismatchedRows: () async {
+            reconciled = true;
+            return 1;
+          },
+        );
+        expect(beforeFirestoreConfirm.sqliteCommitted, isFalse);
+        expect(reconciled, isFalse);
+
+        final afterFirestoreConfirm =
+            await FirestoreDb.reconcileSharedAlarmSqliteDisable(
+          allowScheduleMismatchReconcile: true,
+          updateMatchingRows: () async => 0,
+          queryEnabledRows: () async => rows,
+          reconcileMismatchedRows: () async {
+            reconciled = true;
+            rows = [];
+            return 1;
+          },
+        );
+        expect(afterFirestoreConfirm.sqliteCommitted, isTrue);
+        expect(reconciled, isTrue);
+      },
+    );
+
+    test(
+      'IsarDb.serializedAlarmWrite prevents delayed repair from interleaving with re-enable update',
+      () async {
+        final order = <String>[];
+        final firstEntered = Completer<void>();
+        final allowFirstFinish = Completer<void>();
+
+        final first = IsarDb.serializedAlarmWrite('alarm-sync-1', () async {
+          order.add('repair-start');
+          firstEntered.complete();
+          await allowFirstFinish.future;
+          order.add('repair-end');
+        });
+        await firstEntered.future;
+
+        final second = IsarDb.serializedAlarmWrite('alarm-sync-1', () async {
+          order.add('update-re-enable');
+        });
+
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(order, ['repair-start']);
+
+        allowFirstFinish.complete();
+        await Future.wait([first, second]);
+        expect(order, ['repair-start', 'repair-end', 'update-re-enable']);
+      },
+    );
+
+    test(
+      'HomeController.selectNextEligibleSharedAlarmCandidate skips ignored shared alarm A and schedules B',
+      () async {
+        final alarmA = _buildAlarm(
+          id: 'shared-a',
+          firestoreId: 'shared-a',
+          hour: 8,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+        )..isSharedAlarmEnabled = true;
+        final alarmB = _buildAlarm(
+          id: 'shared-b',
+          firestoreId: 'shared-b',
+          hour: 9,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+        )..isSharedAlarmEnabled = true;
+
+        final allShared = [alarmA, alarmB];
+        final selected =
+            await HomeController.selectNextEligibleSharedAlarmCandidate(
+          initialExcludedIds: const {},
+          fetchCandidate: (excludedIds) async {
+            final eligible = allShared
+                .where((a) => !excludedIds.contains(a.firestoreId))
+                .toList();
+            if (eligible.isEmpty) {
+              return _buildAlarm(
+                id: 'none',
+                hour: 0,
+                minute: 0,
+                days: List<bool>.filled(7, false),
+                isEnabled: false,
+                minutesSinceMidnightOverride: -1,
+              );
+            }
+            return eligible.first;
+          },
+          isBlocked: (candidate) async => candidate.firestoreId == 'shared-a',
+        );
+
+        expect(selected, isNotNull);
+        expect(selected!.firestoreId, 'shared-b');
+      },
+    );
+
+    test(
+      'FirestoreDb.evaluateSharedDocMutation keeps shared one-time alarm active for other recipients until all dismiss and aborts on member offset edits',
+      () {
+        final owner = UserModel(
+          id: 'owner-a',
+          fullName: 'Owner A',
+          firstName: 'Owner',
+          lastName: 'A',
+          email: 'a@example.com',
+        );
+        final memberB = UserModel(
+          id: 'member-b',
+          fullName: 'Member B',
+          firstName: 'Member',
+          lastName: 'B',
+          email: 'b@example.com',
+        );
+        final rawDoc = <String, dynamic>{
+          'ownerId': 'owner-a',
+          'sharedUserIds': ['member-b'],
+          'isEnabled': true,
+          'alarmTime': '08:00',
+          'mainAlarmTime': '08:00',
+          'minutesSinceMidnight': 480,
+          'days': List<bool>.filled(7, false),
+          'isSharedAlarmEnabled': true,
+          'label': 'Shared Morning',
+          'offsetDetails': {
+            'owner-a': {
+              'offsetDuration': 0,
+              'isOffsetBefore': true,
+              'offsettedTime': '08:00',
+            },
+            'member-b': {
+              'offsetDuration': 30,
+              'isOffsetBefore': false,
+              'offsettedTime': '08:30',
+            },
+          },
+        };
+        final liveForOwner = AlarmModel.fromMap({
+          ...rawDoc,
+          'firestoreId': 'shared-doc-9',
+          'alarmID': 'shared-doc-9',
+        });
+
+        // 1. Owner ignores one-time shared alarm -> adds owner-a to dismissedByUsers without disabling globally
+        final ownerIgnore = FirestoreDb.evaluateSharedDocMutation(
+          docExists: true,
+          rawData: rawDoc,
+          liveAlarm: liveForOwner,
+          expectedSnapshot: liveForOwner,
+          user: owner,
+          perUserDismissOnly: true,
+        );
+        expect(ownerIgnore.committed, isTrue);
+        expect(ownerIgnore.conflicted, isFalse);
+        expect(ownerIgnore.deleteDocument, isFalse);
+        expect(ownerIgnore.updateFields, isNotNull);
+        expect(ownerIgnore.updateFields!.containsKey('isEnabled'), isFalse);
+        expect(ownerIgnore.updateFields!.containsKey('dismissedByUsers'), isTrue);
+
+        // 2. Dismissed filter excludes owner-a while keeping member-b active
+        final afterOwnerDismissRaw = <String, dynamic>{
+          ...rawDoc,
+          'dismissedByUsers': ['owner-a'],
+        };
+        expect(
+          FirestoreDb.isRawDataDismissedByUser(afterOwnerDismissRaw, 'owner-a'),
+          isTrue,
+        );
+        expect(
+          FirestoreDb.isRawDataDismissedByUser(
+            afterOwnerDismissRaw,
+            'member-b',
+          ),
+          isFalse,
+        );
+
+        // 3. Last recipient ignoring deletes the shared alarm atomically
+        final memberSnapshot = AlarmModel.fromMap({
+          ...rawDoc,
+          'firestoreId': 'shared-doc-9',
+          'alarmID': 'shared-doc-9',
+          'alarmTime': '08:30',
+          'minutesSinceMidnight': 510,
+        });
+        final lastRecipientIgnore = FirestoreDb.evaluateSharedDocMutation(
+          docExists: true,
+          rawData: afterOwnerDismissRaw,
+          liveAlarm: memberSnapshot,
+          expectedSnapshot: memberSnapshot,
+          user: memberB,
+          perUserDismissOnly: true,
+        );
+        expect(lastRecipientIgnore.committed, isTrue);
+        expect(lastRecipientIgnore.deleteDocument, isTrue);
+
+        // 4. Member B edits their offset -> owner A's pending ignore/disable aborts as conflicted
+        final liveAfterBEdit = AlarmModel.fromMap({
+          ...rawDoc,
+          'firestoreId': 'shared-doc-9',
+          'alarmID': 'shared-doc-9',
+          'offsetDetails': {
+            'owner-a': {
+              'offsetDuration': 0,
+              'isOffsetBefore': true,
+              'offsettedTime': '08:00',
+            },
+            'member-b': {
+              'offsetDuration': 45,
+              'isOffsetBefore': false,
+              'offsettedTime': '08:45',
+            },
+          },
+        });
+        final conflicted = FirestoreDb.evaluateSharedDocMutation(
+          docExists: true,
+          rawData: rawDoc,
+          liveAlarm: liveAfterBEdit,
+          expectedSnapshot: liveForOwner,
+          user: owner,
+          perUserDismissOnly: true,
+        );
+        expect(conflicted.committed, isFalse);
+        expect(conflicted.conflicted, isTrue);
+
+        // 5. Explicit group-wide disable still sets isEnabled: false when unchanged
+        final globalDisable = FirestoreDb.evaluateSharedDocMutation(
+          docExists: true,
+          rawData: rawDoc,
+          liveAlarm: liveForOwner,
+          expectedSnapshot: liveForOwner,
+          user: owner,
+          perUserDismissOnly: false,
+        );
+        expect(globalDisable.committed, isTrue);
+        expect(globalDisable.updateFields, {'isEnabled': false});
+      },
+    );
   });
 }

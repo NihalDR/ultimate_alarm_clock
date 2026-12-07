@@ -40,7 +40,28 @@ enum LogType {
 
 class IsarDb {
   static final IsarDb _instance = IsarDb._internal();
+  static final Map<String, Future<void>> _alarmWriteQueues = {};
   late Future<Isar> db;
+
+  /// Serializes Isar+SQLite mutations per [alarmId] so delayed SQLite repairs
+  /// cannot interleave with concurrent `updateAlarm` re-enable writes.
+  static Future<T> serializedAlarmWrite<T>(
+    String alarmId,
+    Future<T> Function() action,
+  ) {
+    if (alarmId.isEmpty) {
+      return action();
+    }
+    final previous = _alarmWriteQueues[alarmId] ?? Future<void>.value();
+    final completer = Completer<void>();
+    _alarmWriteQueues[alarmId] = completer.future;
+    return previous.catchError((_) {}).then((_) => action()).whenComplete(() {
+      if (_alarmWriteQueues[alarmId] == completer.future) {
+        _alarmWriteQueues.remove(alarmId);
+      }
+      completer.complete();
+    });
+  }
 
   factory IsarDb() {
     return _instance;
@@ -312,57 +333,61 @@ class IsarDb {
   }
 
   static Future<AlarmModel> addAlarm(AlarmModel alarmRecord) async {
-    final isarProvider = IsarDb();
-    final db = await isarProvider.db;
-    
-    await db.writeTxn(() async {
-      await db.alarmModels.put(alarmRecord);
-    });
-    final sqlmap = alarmRecord.toSQFliteMap();
-    print(sqlmap);
-    
-    if (!alarmRecord.isSharedAlarmEnabled) {
-      final sql = await IsarDb().getAlarmSQLiteDatabase();
-      try {
-        // Try to insert with all fields including new columns
-        await sql!.insert('alarms', sqlmap);
-      } catch (e) {
-        if (e.toString().contains('locationConditionType') || 
-            e.toString().contains('weatherConditionType') || 
-            e.toString().contains('activityConditionType') ||
-            e.toString().contains('isSunriseEnabled') ||
-            e.toString().contains('sunriseDuration') ||
-            e.toString().contains('sunriseIntensity') ||
-            e.toString().contains('sunriseColorScheme')) {
-          // If new columns don't exist, insert without them for backward compatibility
-          Map<String, dynamic> fallbackMap = Map.from(sqlmap);
-          fallbackMap.remove('locationConditionType');
-          fallbackMap.remove('weatherConditionType');
-          fallbackMap.remove('activityConditionType');
-          fallbackMap.remove('isSunriseEnabled');
-          fallbackMap.remove('sunriseDuration');
-          fallbackMap.remove('sunriseIntensity');
-          fallbackMap.remove('sunriseColorScheme');
-          await sql!.insert('alarms', fallbackMap);
-          debugPrint('Inserted alarm without new columns (backward compatibility)');
-        } else {
-          rethrow;
+    return serializedAlarmWrite(alarmRecord.alarmID, () async {
+      final isarProvider = IsarDb();
+      final db = await isarProvider.db;
+
+      await db.writeTxn(() async {
+        await db.alarmModels.put(alarmRecord);
+      });
+      final sqlmap = alarmRecord.toSQFliteMap();
+      print(sqlmap);
+
+      if (!alarmRecord.isSharedAlarmEnabled) {
+        final sql = await IsarDb().getAlarmSQLiteDatabase();
+        try {
+          // Try to insert with all fields including new columns
+          await sql!.insert('alarms', sqlmap);
+        } catch (e) {
+          if (e.toString().contains('locationConditionType') ||
+              e.toString().contains('weatherConditionType') ||
+              e.toString().contains('activityConditionType') ||
+              e.toString().contains('isSunriseEnabled') ||
+              e.toString().contains('sunriseDuration') ||
+              e.toString().contains('sunriseIntensity') ||
+              e.toString().contains('sunriseColorScheme')) {
+            // If new columns don't exist, insert without them for backward compatibility
+            Map<String, dynamic> fallbackMap = Map.from(sqlmap);
+            fallbackMap.remove('locationConditionType');
+            fallbackMap.remove('weatherConditionType');
+            fallbackMap.remove('activityConditionType');
+            fallbackMap.remove('isSunriseEnabled');
+            fallbackMap.remove('sunriseDuration');
+            fallbackMap.remove('sunriseIntensity');
+            fallbackMap.remove('sunriseColorScheme');
+            await sql!.insert('alarms', fallbackMap);
+            debugPrint(
+                'Inserted alarm without new columns (backward compatibility)');
+          } else {
+            rethrow;
+          }
         }
       }
-    }
-    
-    // Detailed alarm creation log (NORMAL - always visible)
-    String alarmType = alarmRecord.isSharedAlarmEnabled ? 'SHARED' : 'LOCAL';
-    String detailedMessage = buildDetailedAlarmCreationMessage(alarmRecord, alarmType);
-    await IsarDb().insertLog(
-      detailedMessage,
-      status: Status.success,
-      type: LogType.normal,
-    );
-    
-    List a = await IsarDb().getLogs();
-    print(a);
-    return alarmRecord;
+
+      // Detailed alarm creation log (NORMAL - always visible)
+      String alarmType = alarmRecord.isSharedAlarmEnabled ? 'SHARED' : 'LOCAL';
+      String detailedMessage =
+          buildDetailedAlarmCreationMessage(alarmRecord, alarmType);
+      await IsarDb().insertLog(
+        detailedMessage,
+        status: Status.success,
+        type: LogType.normal,
+      );
+
+      List a = await IsarDb().getLogs();
+      print(a);
+      return alarmRecord;
+    });
   }
 
   static Future<ProfileModel> addProfile(ProfileModel profileModel) async {
@@ -497,76 +522,183 @@ class IsarDb {
   }
 
   static Future<void> updateAlarm(AlarmModel alarmRecord) async {
-    final isarProvider = IsarDb();
-    final db = await isarProvider.db;
-    await db.writeTxn(() async {
-      await db.alarmModels.put(alarmRecord);
-    });
-    
-    // Detailed alarm update log (NORMAL - always visible)
-    String alarmType = alarmRecord.isSharedAlarmEnabled ? 'SHARED' : 'LOCAL';
-    String detailedMessage = buildDetailedAlarmUpdateMessage(alarmRecord, alarmType);
-    await IsarDb().insertLog(detailedMessage, status: Status.success, type: LogType.normal);
-    
-    if (!alarmRecord.isSharedAlarmEnabled) {
-      final sql = await IsarDb().getAlarmSQLiteDatabase();
-      await sql!.update(
-        'alarms',
-        alarmRecord.toSQFliteMap(),
-        where: 'alarmID = ?',
-        whereArgs: [alarmRecord.alarmID],
-      );
-    }
-  }
-
-  static Future<void> _disableLocalAlarmInSqlite(AlarmModel alarmRecord) async {
-    if (alarmRecord.isSharedAlarmEnabled) {
-      return;
-    }
-    final sql = await IsarDb().getAlarmSQLiteDatabase();
-    await sql!.update(
-      'alarms',
-      {'isEnabled': 0},
-      where:
-          'alarmID = ? AND isEnabled = 1 AND minutesSinceMidnight = ? AND alarmDate = ? AND ringOn = ?',
-      whereArgs: [
-        alarmRecord.alarmID,
-        alarmRecord.minutesSinceMidnight,
-        alarmRecord.alarmDate,
-        alarmRecord.ringOn ? 1 : 0,
-      ],
-    );
-  }
-
-  /// Disables a local alarm across Isar and SQLite boundaries so a failed
-  /// SQLite sync can later retry only the incomplete write safely.
-  static Future<({bool isarCommitted, bool persisted})> disableLocalAlarm(
-    AlarmModel alarmRecord,
-  ) async {
-    alarmRecord.isEnabled = false;
-    bool isarCommitted = false;
-    try {
+    await serializedAlarmWrite(alarmRecord.alarmID, () async {
       final isarProvider = IsarDb();
       final db = await isarProvider.db;
       await db.writeTxn(() async {
         await db.alarmModels.put(alarmRecord);
       });
-      isarCommitted = true;
 
-      final detailedMessage =
-          buildDetailedAlarmUpdateMessage(alarmRecord, 'LOCAL');
-      await IsarDb().insertLog(
-        detailedMessage,
-        status: Status.success,
-        type: LogType.normal,
-      );
+      // Detailed alarm update log (NORMAL - always visible)
+      String alarmType = alarmRecord.isSharedAlarmEnabled ? 'SHARED' : 'LOCAL';
+      String detailedMessage =
+          buildDetailedAlarmUpdateMessage(alarmRecord, alarmType);
+      await IsarDb().insertLog(detailedMessage,
+          status: Status.success, type: LogType.normal);
 
-      await _disableLocalAlarmInSqlite(alarmRecord);
-      return (isarCommitted: true, persisted: true);
-    } catch (e) {
-      debugPrint('Failed to disable local alarm ${alarmRecord.alarmID}: $e');
-      return (isarCommitted: isarCommitted, persisted: false);
+      if (!alarmRecord.isSharedAlarmEnabled) {
+        final sql = await IsarDb().getAlarmSQLiteDatabase();
+        await sql!.update(
+          'alarms',
+          alarmRecord.toSQFliteMap(),
+          where: 'alarmID = ?',
+          whereArgs: [alarmRecord.alarmID],
+        );
+      }
+    });
+  }
+
+  /// Evaluates SQLite disable outcome, distinguishing absent/disabled rows
+  /// from an enabled row whose schedule diverges from [expectedSnapshot].
+  static Future<({bool sqliteCommitted, bool conflicted})>
+      reconcileLocalAlarmSqliteDisable({
+    required AlarmModel expectedSnapshot,
+    required Future<int> Function() updateMatchingRow,
+    required Future<List<Map<String, Object?>>> Function() queryRowsByAlarmId,
+    required Future<AlarmModel?> Function() readCurrentIsarAlarm,
+    required Future<int> Function(AlarmModel liveIsar) reconcileMirrorRow,
+  }) async {
+    final updatedRows = await updateMatchingRow();
+    if (updatedRows > 0) {
+      return (sqliteCommitted: true, conflicted: false);
     }
+
+    final rows = await queryRowsByAlarmId();
+    final hasEnabledMirror = rows.any((row) => row['isEnabled'] == 1);
+    if (!hasEnabledMirror) {
+      return (sqliteCommitted: true, conflicted: false);
+    }
+
+    final liveIsar = await readCurrentIsarAlarm();
+    final canReconcileStaleMirror = liveIsar != null &&
+        !liveIsar.isEnabled &&
+        Utils.hasMatchingAlarmSchedule(liveIsar, expectedSnapshot) &&
+        liveIsar.label == expectedSnapshot.label;
+    if (!canReconcileStaleMirror) {
+      return (sqliteCommitted: false, conflicted: true);
+    }
+
+    await reconcileMirrorRow(liveIsar);
+    final remainingRows = await queryRowsByAlarmId();
+    final stillEnabled = remainingRows.any((row) => row['isEnabled'] == 1);
+    return (sqliteCommitted: !stillEnabled, conflicted: false);
+  }
+
+  static Future<({bool sqliteCommitted, bool conflicted})>
+      _disableLocalAlarmInSqlite(
+    AlarmModel alarmRecord,
+    Isar db,
+  ) async {
+    if (alarmRecord.isSharedAlarmEnabled) {
+      return (sqliteCommitted: true, conflicted: false);
+    }
+    final sql = await IsarDb().getAlarmSQLiteDatabase();
+    return reconcileLocalAlarmSqliteDisable(
+      expectedSnapshot: alarmRecord,
+      updateMatchingRow: () => sql!.update(
+        'alarms',
+        {'isEnabled': 0},
+        where:
+            'alarmID = ? AND isEnabled = 1 AND minutesSinceMidnight = ? AND alarmDate = ? AND ringOn = ?',
+        whereArgs: [
+          alarmRecord.alarmID,
+          alarmRecord.minutesSinceMidnight,
+          alarmRecord.alarmDate,
+          alarmRecord.ringOn ? 1 : 0,
+        ],
+      ),
+      queryRowsByAlarmId: () => sql!.query(
+        'alarms',
+        columns: ['isEnabled', 'minutesSinceMidnight', 'alarmDate', 'ringOn'],
+        where: 'alarmID = ?',
+        whereArgs: [alarmRecord.alarmID],
+      ),
+      readCurrentIsarAlarm: () => db.alarmModels
+          .filter()
+          .alarmIDEqualTo(alarmRecord.alarmID)
+          .findFirst(),
+      reconcileMirrorRow: (liveIsar) => sql!.update(
+        'alarms',
+        {
+          'isEnabled': 0,
+          'alarmTime': liveIsar.alarmTime,
+          'minutesSinceMidnight': liveIsar.minutesSinceMidnight,
+          'alarmDate': liveIsar.alarmDate,
+          'ringOn': liveIsar.ringOn ? 1 : 0,
+        },
+        where: 'alarmID = ?',
+        whereArgs: [liveIsar.alarmID],
+      ),
+    );
+  }
+
+  /// Disables a local alarm across Isar and SQLite boundaries so a failed
+  /// SQLite sync can later retry only the incomplete write safely.
+  static Future<({bool isarCommitted, bool persisted, bool conflicted})>
+      disableLocalAlarm(
+    AlarmModel alarmRecord,
+  ) async {
+    return serializedAlarmWrite(alarmRecord.alarmID, () async {
+      bool isarCommitted = false;
+      try {
+        final isarProvider = IsarDb();
+        final db = await isarProvider.db;
+        bool conflicted = false;
+        AlarmModel? targetRecord;
+        await db.writeTxn(() async {
+          final current = await db.alarmModels
+              .filter()
+              .alarmIDEqualTo(alarmRecord.alarmID)
+              .findFirst();
+          if (current == null) {
+            return;
+          }
+          if (!Utils.hasMatchingAlarmSchedule(current, alarmRecord) ||
+              current.label != alarmRecord.label) {
+            conflicted = true;
+            return;
+          }
+          if (current.isEnabled) {
+            current.isEnabled = false;
+            await db.alarmModels.put(current);
+          }
+          targetRecord = current;
+          isarCommitted = true;
+        });
+
+        if (conflicted) {
+          return (
+            isarCommitted: false,
+            persisted: false,
+            conflicted: true,
+          );
+        }
+
+        alarmRecord.isEnabled = false;
+        final logTarget = targetRecord ?? alarmRecord;
+        final detailedMessage =
+            buildDetailedAlarmUpdateMessage(logTarget, 'LOCAL');
+        await IsarDb().insertLog(
+          detailedMessage,
+          status: Status.success,
+          type: LogType.normal,
+        );
+
+        final sqliteResult = await _disableLocalAlarmInSqlite(logTarget, db);
+        return (
+          isarCommitted: isarCommitted,
+          persisted: sqliteResult.sqliteCommitted,
+          conflicted: sqliteResult.conflicted,
+        );
+      } catch (e) {
+        debugPrint('Failed to disable local alarm ${alarmRecord.alarmID}: $e');
+        return (
+          isarCommitted: isarCommitted,
+          persisted: false,
+          conflicted: false,
+        );
+      }
+    });
   }
 
   /// Retries only the incomplete local disable write if the persisted record
@@ -575,51 +707,55 @@ class IsarDb {
     AlarmModel expectedSnapshot, {
     required bool repairSqliteOnly,
   }) async {
-    try {
-      final isarProvider = IsarDb();
-      final db = await isarProvider.db;
+    return serializedAlarmWrite(expectedSnapshot.alarmID, () async {
+      try {
+        final isarProvider = IsarDb();
+        final db = await isarProvider.db;
+        AlarmModel? current;
 
-      if (repairSqliteOnly) {
-        final current = await db.alarmModels
-            .filter()
-            .alarmIDEqualTo(expectedSnapshot.alarmID)
-            .findFirst();
-        if (current == null ||
-            current.isEnabled ||
-            !Utils.hasMatchingAlarmSchedule(current, expectedSnapshot) ||
-            current.label != expectedSnapshot.label) {
-          return false;
-        }
-      } else {
-        var updatedInIsar = false;
-        await db.writeTxn(() async {
-          final current = await db.alarmModels
+        if (repairSqliteOnly) {
+          current = await db.alarmModels
               .filter()
               .alarmIDEqualTo(expectedSnapshot.alarmID)
               .findFirst();
           if (current == null ||
-              !current.isEnabled ||
+              current.isEnabled ||
               !Utils.hasMatchingAlarmSchedule(current, expectedSnapshot) ||
               current.label != expectedSnapshot.label) {
-            return;
+            return false;
           }
-          current.isEnabled = false;
-          await db.alarmModels.put(current);
-          updatedInIsar = true;
-        });
-        if (!updatedInIsar) {
-          return false;
+        } else {
+          var updatedInIsar = false;
+          await db.writeTxn(() async {
+            final live = await db.alarmModels
+                .filter()
+                .alarmIDEqualTo(expectedSnapshot.alarmID)
+                .findFirst();
+            if (live == null ||
+                !live.isEnabled ||
+                !Utils.hasMatchingAlarmSchedule(live, expectedSnapshot) ||
+                live.label != expectedSnapshot.label) {
+              return;
+            }
+            live.isEnabled = false;
+            await db.alarmModels.put(live);
+            current = live;
+            updatedInIsar = true;
+          });
+          if (!updatedInIsar || current == null) {
+            return false;
+          }
         }
-      }
 
-      await _disableLocalAlarmInSqlite(expectedSnapshot);
-      return true;
-    } catch (e) {
-      debugPrint(
-        'Retry disable failed for local alarm ${expectedSnapshot.alarmID}: $e',
-      );
-      return false;
-    }
+        final sqliteResult = await _disableLocalAlarmInSqlite(current!, db);
+        return sqliteResult.sqliteCommitted && !sqliteResult.conflicted;
+      } catch (e) {
+        debugPrint(
+          'Retry disable failed for local alarm ${expectedSnapshot.alarmID}: $e',
+        );
+        return false;
+      }
+    });
   }
 
   
@@ -705,31 +841,37 @@ class IsarDb {
   static Future<void> deleteAlarm(int id) async {
     final isarProvider = IsarDb();
     final db = await isarProvider.db;
-    final tobedeleted = await db.alarmModels.get(id);
-    
-    if (tobedeleted == null) return;
-    
-    await db.writeTxn(() async {
-      await db.alarmModels.delete(id);
-    });
-    
-    // Detailed alarm deletion log (NORMAL - always visible)
-    String alarmType = tobedeleted.isSharedAlarmEnabled ? 'SHARED' : 'LOCAL';
-    String detailedMessage = "DELETED $alarmType ALARM - Time: ${tobedeleted.alarmTime}, ID: ${tobedeleted.alarmID}, Type: $alarmType";
-    if (tobedeleted.note.isNotEmpty) {
-      detailedMessage += ", Note: \"${tobedeleted.note}\"";
-    }
-    await IsarDb().insertLog(detailedMessage, status: Status.warning, type: LogType.normal);
-    
+    final initialLookup = await db.alarmModels.get(id);
 
-    if (!tobedeleted.isSharedAlarmEnabled) {
-      final sql = await IsarDb().getAlarmSQLiteDatabase();
-      await sql!.delete(
-        'alarms',
-        where: 'alarmID = ?',
-        whereArgs: [tobedeleted.alarmID],
-      );
-    }
+    if (initialLookup == null) return;
+
+    await serializedAlarmWrite(initialLookup.alarmID, () async {
+      final tobedeleted = await db.alarmModels.get(id);
+      if (tobedeleted == null) return;
+
+      await db.writeTxn(() async {
+        await db.alarmModels.delete(id);
+      });
+
+      // Detailed alarm deletion log (NORMAL - always visible)
+      String alarmType = tobedeleted.isSharedAlarmEnabled ? 'SHARED' : 'LOCAL';
+      String detailedMessage =
+          "DELETED $alarmType ALARM - Time: ${tobedeleted.alarmTime}, ID: ${tobedeleted.alarmID}, Type: $alarmType";
+      if (tobedeleted.note.isNotEmpty) {
+        detailedMessage += ", Note: \"${tobedeleted.note}\"";
+      }
+      await IsarDb().insertLog(detailedMessage,
+          status: Status.warning, type: LogType.normal);
+
+      if (!tobedeleted.isSharedAlarmEnabled) {
+        final sql = await IsarDb().getAlarmSQLiteDatabase();
+        await sql!.delete(
+          'alarms',
+          where: 'alarmID = ?',
+          whereArgs: [tobedeleted.alarmID],
+        );
+      }
+    });
   }
 
   // Timer Functions

@@ -33,20 +33,6 @@ class SplashScreenController extends GetxController {
     return latestAlarm;
   }
 
-  Future<bool> _persistDisabledAlarm(AlarmModel alarm) async {
-    try {
-      if (!alarm.isSharedAlarmEnabled) {
-        await IsarDb.updateAlarm(alarm);
-      } else {
-        await FirestoreDb.updateAlarm(alarm.ownerId, alarm);
-      }
-      return true;
-    } catch (e) {
-      debugPrint('Failed to disable ignored alarm ${alarm.alarmID}: $e');
-      return false;
-    }
-  }
-
   getNextAlarm({String? excludedAlarmId}) async {
     UserModel? _userModel = await SecureStorageProvider().retrieveUserModel();
     AlarmModel _alarmRecord = homeController.genFakeAlarmModel();
@@ -227,27 +213,64 @@ class SplashScreenController extends GetxController {
               currentlyRingingAlarm.value.isSharedAlarmEnabled = isSharedAlarm;
               if (currentlyRingingAlarm.value.days
                   .every((element) => element == false)) {
-                currentlyRingingAlarm.value.isEnabled = false;
+                final targetAlarm = currentlyRingingAlarm.value;
+                final targetId = targetAlarm.isSharedAlarmEnabled
+                    ? (targetAlarm.firestoreId ?? targetAlarm.alarmID)
+                    : targetAlarm.alarmID;
 
-                final persisted =
-                    await _persistDisabledAlarm(currentlyRingingAlarm.value);
-                if (!persisted) {
-                  final failedAlarm = currentlyRingingAlarm.value;
-                  final failedId = failedAlarm.isSharedAlarmEnabled
-                      ? (failedAlarm.firestoreId ?? failedAlarm.alarmID)
-                      : failedAlarm.alarmID;
-                  if (failedId.isNotEmpty) {
-                    excludedIgnoredAlarmId = failedId;
+                if (!targetAlarm.isSharedAlarmEnabled) {
+                  final outcome = await IsarDb.disableLocalAlarm(targetAlarm);
+                  if (!outcome.persisted) {
+                    if (targetId.isNotEmpty) {
+                      excludedIgnoredAlarmId = targetId;
+                    }
+                    Future.delayed(const Duration(seconds: 5), () async {
+                      await IsarDb.retryDisableLocalAlarm(
+                        targetAlarm,
+                        repairSqliteOnly: outcome.isarCommitted,
+                      );
+                    });
                   }
-                  if (failedAlarm.isSharedAlarmEnabled) {
-                    homeController.blockSharedAlarmRescheduling(
-                      failedAlarm.firestoreId,
-                      failedAlarm.alarmTime,
+                } else {
+                  final userModel =
+                      await SecureStorageProvider().retrieveUserModel();
+                  homeController.markIgnoredSharedAlarm(
+                    targetAlarm,
+                    pendingRetry: true,
+                  );
+                  final outcome = await FirestoreDb.disableSharedAlarm(
+                    userModel,
+                    targetAlarm,
+                  );
+                  if (outcome.persisted) {
+                    homeController.markIgnoredSharedAlarm(
+                      targetAlarm,
+                      pendingRetry: false,
                     );
+                  } else {
+                    if (targetId.isNotEmpty) {
+                      excludedIgnoredAlarmId = targetId;
+                    }
+                    homeController.blockSharedAlarmRescheduling(
+                      targetAlarm.firestoreId,
+                      targetAlarm.alarmTime,
+                    );
+                    Future.delayed(const Duration(seconds: 5), () async {
+                      final repaired =
+                          await FirestoreDb.retryDisableSharedAlarm(
+                        userModel,
+                        targetAlarm,
+                        repairFirestoreOnly: outcome.sqliteCommitted,
+                      );
+                      homeController.markIgnoredSharedAlarm(
+                        targetAlarm,
+                        pendingRetry: !repaired,
+                      );
+                      if (repaired) {
+                        await homeController.refreshUpcomingAlarms();
+                      }
+                    });
                   }
-                  Future.delayed(const Duration(seconds: 5), () async {
-                    await _persistDisabledAlarm(failedAlarm);
-                  });
                 }
               }
             }

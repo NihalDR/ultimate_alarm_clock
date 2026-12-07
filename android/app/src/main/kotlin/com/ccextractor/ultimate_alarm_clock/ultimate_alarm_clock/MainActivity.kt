@@ -351,6 +351,8 @@ class MainActivity : FlutterActivity() {
             } else if (call.method == "stopDefaultAlarm") {
                 stopDefaultAlarm()
                 result.success(null)
+            } else if (call.method == "getDeviceTimezone") {
+                result.success(java.util.TimeZone.getDefault().id)
             } else if (call.method == "cancelAlarmById") {
                 // Cancel alarm by specific ID
                 val alarmID = call.argument<String>("alarmID") ?: ""

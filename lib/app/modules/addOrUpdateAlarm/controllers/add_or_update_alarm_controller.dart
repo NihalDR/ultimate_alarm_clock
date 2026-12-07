@@ -230,15 +230,44 @@ class AddOrUpdateAlarmController extends GetxController {
     }
   }
 
+  void _syncTimePickerDisplay() {
+    hours.value = selectedTime.value.hour;
+    minutes.value = selectedTime.value.minute;
+
+    if (settingsController.is24HrsEnabled.value == false) {
+      if (selectedTime.value.hour == 0) {
+        hours.value = 12;
+        meridiemIndex.value = 0;
+      } else if (selectedTime.value.hour == 12) {
+        meridiemIndex.value = 1;
+      } else if (selectedTime.value.hour > 12) {
+        hours.value = selectedTime.value.hour - 12;
+        meridiemIndex.value = 1;
+      } else {
+        meridiemIndex.value = 0;
+      }
+    }
+    initTimeTextField();
+  }
+
   // Timezone methods
   Future<void> initializeTimezone() async {
     await TimezoneUtils.init();
-    deviceTimezoneId.value = TimezoneUtils.getDeviceTimezoneId();
-    // For testing - if device timezone is not India, set it manually
-    if (deviceTimezoneId.value != 'Asia/Kolkata') {
-      deviceTimezoneId.value = 'Asia/Kolkata'; // India Standard Time
+    String? platformTimezoneId;
+    try {
+      platformTimezoneId =
+          await homeController.alarmChannel.invokeMethod<String>(
+        'getDeviceTimezone',
+      );
+    } catch (_) {
+      platformTimezoneId = null;
     }
-    print('🌍 Device timezone set to: ${deviceTimezoneId.value}');
+    deviceTimezoneId.value = TimezoneUtils.getDeviceTimezoneId(
+      platformTimezoneId: platformTimezoneId,
+    );
+    try {
+      tz.setLocalLocation(tz.getLocation(deviceTimezoneId.value));
+    } catch (_) {}
     loadTimezones();
     
     // Check if this is a new alarm (no arguments) and apply default settings
@@ -254,10 +283,41 @@ class AddOrUpdateAlarmController extends GetxController {
       // For existing alarms, set device timezone as default if no timezone is selected
       if (selectedTimezoneId.value.isEmpty && !isTimezoneEnabled.value) {
         selectedTimezoneId.value = deviceTimezoneId.value;
+      } else if (isTimezoneEnabled.value &&
+          selectedTimezoneId.value.isNotEmpty) {
+        final parsedAlarmDate = Utils.tryParseAlarmDate(
+          alarmRecord.value.alarmDate,
+        );
+        final storedAlarmTime = Utils.stringToTimeOfDay(
+          alarmRecord.value.alarmTime,
+        );
+        final storedMainTime = (alarmRecord.value.mainAlarmTime != null &&
+                alarmRecord.value.mainAlarmTime!.isNotEmpty)
+            ? Utils.stringToTimeOfDay(alarmRecord.value.mainAlarmTime!)
+            : null;
+        final restored = TimezoneUtils.restoreEditorScheduleFromLocal(
+          storedAlarmDate: parsedAlarmDate,
+          storedAlarmTime: storedAlarmTime,
+          storedMainAlarmTime: storedMainTime,
+          isSharedAlarmEnabled: alarmRecord.value.isSharedAlarmEnabled,
+          offsetDuration: offsetDuration.value,
+          isOffsetBefore: isOffsetBefore.value,
+          storedRingOn: alarmRecord.value.ringOn,
+          isTimezoneEnabled: isTimezoneEnabled.value,
+          targetTimezoneId: selectedTimezoneId.value,
+          localTimezoneId: deviceTimezoneId.value,
+        );
+        selectedDate.value = restored.selectedDate;
+        isFutureDate.value = restored.isFutureDate;
+        selectedTime.value = restored.selectedTime;
+        _syncTimePickerDisplay();
+        initialValues['selectedTime'] = selectedTime.value;
+        changedFields['selectedTime'] = false;
       }
     }
     
     updateTimezoneOffset();
+    _refreshTimeToAlarm();
   }
 
   void loadTimezones() {
@@ -459,9 +519,32 @@ class AddOrUpdateAlarmController extends GetxController {
     }
   }
 
+  ({
+    DateTime baseDateTime,
+    DateTime effectiveDateTime,
+    DateTime date,
+    bool ringOn,
+  }) resolvePersistenceSchedule({DateTime? now}) {
+    return TimezoneUtils.resolveScheduleWithOffset(
+      selectedTime: selectedTime.value,
+      selectedDate: selectedDate.value,
+      isFutureDate: isFutureDate.value,
+      isTimezoneEnabled: isTimezoneEnabled.value,
+      targetTimezoneId: selectedTimezoneId.value,
+      localTimezoneId: deviceTimezoneId.value,
+      applyOffset: isSharedAlarmEnabled.value && userModel.value != null,
+      offsetDuration: offsetDuration.value,
+      isOffsetBefore: isOffsetBefore.value,
+      now: now,
+    );
+  }
+
   int getTimezoneAwareIntervalToAlarm({DateTime? now}) {
-    final schedule = resolveEffectiveSchedule(now: now);
-    return Utils.getMillisecondsToAlarm(now ?? DateTime.now(), schedule.dateTime);
+    final persistence = resolvePersistenceSchedule(now: now);
+    return Utils.getMillisecondsToAlarm(
+      now ?? DateTime.now(),
+      persistence.effectiveDateTime,
+    );
   }
 
   checkOverlayPermissionAndNavigate() async {
@@ -1478,7 +1561,8 @@ class AddOrUpdateAlarmController extends GetxController {
     }
 
     
-    final schedule = resolveEffectiveSchedule();
+    final now = DateTime.now();
+    final persistence = resolvePersistenceSchedule(now: now);
 
     debugPrint('🔔 Creating alarm with maxSnoozeCount: ${maxSnoozeCount.value}');
     return AlarmModel(
@@ -1490,8 +1574,9 @@ class AddOrUpdateAlarmController extends GetxController {
       label: label.value,
       isOneTime: isOneTime.value,
       deleteAfterGoesOff: deleteAfterGoesOff.value,
-      mainAlarmTime:
-          Utils.timeOfDayToString(TimeOfDay.fromDateTime(selectedTime.value)),
+      mainAlarmTime: Utils.timeOfDayToString(
+        TimeOfDay.fromDateTime(persistence.baseDateTime),
+      ),
       offsetDetails: offsetDetails,
       sharedUserIds: sharedUserIds,
       lastEditedUserId: lastEditedUserId.value,
@@ -1501,12 +1586,17 @@ class AddOrUpdateAlarmController extends GetxController {
       ownerName: ownerName,
       activityInterval: activityInterval.value * 60000,
       days: repeatDays.toList(),
-      alarmTime:
-          Utils.timeOfDayToString(TimeOfDay.fromDateTime(schedule.dateTime)),
-      intervalToAlarm: getTimezoneAwareIntervalToAlarm(),
+      alarmTime: Utils.timeOfDayToString(
+        TimeOfDay.fromDateTime(persistence.baseDateTime),
+      ),
+      intervalToAlarm: Utils.getMillisecondsToAlarm(
+        now,
+        persistence.effectiveDateTime,
+      ),
       isActivityEnabled: isActivityenabled.value,
-      minutesSinceMidnight:
-          Utils.timeOfDayToInt(TimeOfDay.fromDateTime(schedule.dateTime)),
+      minutesSinceMidnight: Utils.timeOfDayToInt(
+        TimeOfDay.fromDateTime(persistence.baseDateTime),
+      ),
       isLocationEnabled: isLocationEnabled.value,
       locationConditionType: locationConditionType.value.index,
       weatherTypes: Utils.getIntFromWeatherTypes(selectedWeather.toList()),
@@ -1530,13 +1620,13 @@ class AddOrUpdateAlarmController extends GetxController {
       note: note.value,
       showMotivationalQuote: showMotivationalQuote.value,
       activityMonitor: isActivityMonitorenabled.value,
-      alarmDate: schedule.date.toString().substring(0, 11),
+      alarmDate: persistence.date.toString().substring(0, 11),
       profile: homeController.selectedProfile.value,
       isGuardian: isGuardian.value,
       guardianTimer: guardianTimer.value,
       guardian: guardian.value,
       isCall: isCall.value,
-      ringOn: schedule.ringOn,
+      ringOn: persistence.ringOn,
       isSunriseEnabled: isSunriseEnabled.value,
       sunriseDuration: sunriseDuration.value,
       sunriseIntensity: sunriseIntensity.value,

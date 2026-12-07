@@ -976,16 +976,14 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                               (await Permission
                                   .ignoreBatteryOptimizations.isGranted)) {
                             if (!controller.homeController.isProfile.value) {
+                              final persistence =
+                                  controller.resolvePersistenceSchedule();
                               if (controller.userModel.value != null) {
                                 controller.userOffsetDetails.value = {
                                   'userId': controller.userId.value,
                                   'offsettedTime': Utils.timeOfDayToString(
                                     TimeOfDay.fromDateTime(
-                                      Utils.calculateOffsetAlarmTime(
-                                        controller.selectedTime.value,
-                                        controller.isOffsetBefore.value,
-                                        controller.offsetDuration.value,
-                                      ),
+                                      persistence.effectiveDateTime,
                                     ),
                                   ),
                                   'offsetDuration':
@@ -996,8 +994,6 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                               } else {
                                 controller.userOffsetDetails.value = {};
                               }
-                              final schedule =
-                                  controller.resolveEffectiveSchedule();
                               AlarmModel alarmRecord = AlarmModel(
                                 deleteAfterGoesOff:
                                     controller.deleteAfterGoesOff.value,
@@ -1022,11 +1018,13 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                     controller.activityInterval.value * 60000,
                                 days: controller.repeatDays.toList(),
                                 alarmTime: Utils.timeOfDayToString(
-                                  TimeOfDay.fromDateTime(schedule.dateTime),
+                                  TimeOfDay.fromDateTime(
+                                    persistence.baseDateTime,
+                                  ),
                                 ),
                                 mainAlarmTime: Utils.timeOfDayToString(
                                   TimeOfDay.fromDateTime(
-                                    controller.selectedTime.value,
+                                    persistence.baseDateTime,
                                   ),
                                 ),
                                 intervalToAlarm:
@@ -1034,7 +1032,9 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                 isActivityEnabled:
                                     controller.isActivityenabled.value,
                                 minutesSinceMidnight: Utils.timeOfDayToInt(
-                                  TimeOfDay.fromDateTime(schedule.dateTime),
+                                  TimeOfDay.fromDateTime(
+                                    persistence.baseDateTime,
+                                  ),
                                 ),
                                 isLocationEnabled:
                                     controller.isLocationEnabled.value,
@@ -1072,7 +1072,7 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                     controller.customRingtoneName.value,
                                 activityMonitor:
                                     controller.isActivityMonitorenabled.value,
-                                alarmDate: schedule.date
+                                alarmDate: persistence.date
                                     .toString()
                                     .substring(0, 11),
                                 profile: controller
@@ -1082,7 +1082,7 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                 guardian: controller
                                     .contactTextEditingController.text,
                                 isCall: controller.isCall.value,
-                                ringOn: schedule.ringOn,
+                                ringOn: persistence.ringOn,
                                 isSunriseEnabled: controller.isSunriseEnabled.value,
                                 sunriseDuration: controller.sunriseDuration.value,
                                 sunriseIntensity: controller.sunriseIntensity.value,
@@ -1114,7 +1114,7 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                 alarmRecord.mainAlarmTime =
                                     Utils.timeOfDayToString(
                                   TimeOfDay.fromDateTime(
-                                    controller.selectedTime.value,
+                                    persistence.baseDateTime,
                                   ),
                                 );
                               }

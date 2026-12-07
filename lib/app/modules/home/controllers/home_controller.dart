@@ -123,6 +123,8 @@ class HomeController extends GetxController {
   
   Set<String> recentlyDismissedAlarmIds = {};
   Timer? _dismissedAlarmsCleanupTimer;
+  final Map<String, ({AlarmModel snapshot, bool pendingRetry})>
+      _ignoredSharedAlarms = {};
 
   
   late StreamSubscription<QuerySnapshot> _sharedAlarmSubscription;
@@ -787,19 +789,34 @@ class HomeController extends GetxController {
               
               if (alarmDoc.exists) {
                 final data = alarmDoc.data() as Map<String, dynamic>;
+                final isDocEnabled = data['isEnabled'] == true;
                 final dismissedByUsers = List<String>.from(data['dismissedByUsers'] ?? []);
-                
-                if (dismissedByUsers.contains(userModel.value!.id)) {
+
+                if (!isDocEnabled) {
+                  isFirestoreAlarmBlocked = true;
+                  clearIgnoredSharedAlarm(firestoreLatestAlarm.firestoreId);
+                  debugPrint('🚫 Shared alarm disabled in Firestore, blocking stale schedule: ${firestoreLatestAlarm.alarmTime}');
+                } else if (dismissedByUsers.contains(userModel.value!.id)) {
                   isFirestoreAlarmBlocked = true;
                   debugPrint('🚫 Shared alarm dismissed by current user, blocking: ${firestoreLatestAlarm.alarmTime}');
                 }
+              } else {
+                isFirestoreAlarmBlocked = true;
+                clearIgnoredSharedAlarm(firestoreLatestAlarm.firestoreId);
               }
             } catch (e) {
               debugPrint('⚠️ Error checking dismissal status: $e');
             }
           }
           
-          // Only check the old blocking mechanism if not dismissed
+          // Block ignored shared alarms with pending or just-completed disables
+          if (!isFirestoreAlarmBlocked &&
+              isIgnoredSharedAlarmBlocked(firestoreLatestAlarm)) {
+            isFirestoreAlarmBlocked = true;
+            debugPrint('Blocking ignored shared alarm in refresh: ${firestoreLatestAlarm.alarmTime}, ID: ${firestoreLatestAlarm.firestoreId}');
+          }
+
+          // Only check the old blocking mechanism if not already blocked
           if (!isFirestoreAlarmBlocked && isBlockedSharedAlarm(firestoreLatestAlarm.firestoreId)) {
             isFirestoreAlarmBlocked = true;
             debugPrint('Blocking blocked shared alarm in refresh: ${firestoreLatestAlarm.alarmTime}, ID: ${firestoreLatestAlarm.firestoreId}');
@@ -904,6 +921,13 @@ class HomeController extends GetxController {
   Future<void> scheduleAlarmIfNeeded(AlarmModel alarm, bool isShared) async {
     if (!alarm.isEnabled) {
       debugPrint('Alarm is disabled, not scheduling: ${alarm.alarmTime}');
+      return;
+    }
+
+    if (isShared && isIgnoredSharedAlarmBlocked(alarm)) {
+      debugPrint(
+        'Ignored shared alarm disable pending or committed, not scheduling: ${alarm.alarmTime}',
+      );
       return;
     }
     
@@ -1032,6 +1056,7 @@ class HomeController extends GetxController {
     
     // Clear data structures
     recentlyDismissedAlarmIds.clear();
+    _ignoredSharedAlarms.clear();
     
     // Dispose of text controllers
     alarmIdController.dispose();
@@ -1552,6 +1577,36 @@ class HomeController extends GetxController {
     return recentlyDismissedAlarmIds.contains(firestoreId);
   }
 
+  /// Tracks an ignored non-repeating shared alarm across stale async reads
+  /// until Firestore reflects the disabled state or a newer edit supersedes it.
+  void markIgnoredSharedAlarm(
+    AlarmModel alarm, {
+    required bool pendingRetry,
+  }) {
+    final id = alarm.firestoreId;
+    if (id == null || id.isEmpty) return;
+    _ignoredSharedAlarms[id] = (snapshot: alarm, pendingRetry: pendingRetry);
+  }
+
+  void clearIgnoredSharedAlarm(String? firestoreId) {
+    if (firestoreId == null || firestoreId.isEmpty) return;
+    _ignoredSharedAlarms.remove(firestoreId);
+  }
+
+  bool isIgnoredSharedAlarmBlocked(AlarmModel alarm) {
+    final id = alarm.firestoreId;
+    if (id == null || id.isEmpty) return false;
+    final entry = _ignoredSharedAlarms[id];
+    if (entry == null) return false;
+    if (Utils.hasMatchingAlarmSchedule(alarm, entry.snapshot)) {
+      return true;
+    }
+    if (!entry.pendingRetry) {
+      _ignoredSharedAlarms.remove(id);
+    }
+    return false;
+  }
+
   // Force a refresh of alarm schedules
   void forceRefreshAlarms() {
     refreshTimer = true;
@@ -1564,6 +1619,9 @@ class HomeController extends GetxController {
     
     // Clear tracking for this specific alarm so it will be rescheduled
     if (alarmId != null) {
+      if (isShared) {
+        clearIgnoredSharedAlarm(alarmId);
+      }
       clearAlarmTracking(alarmId, isShared);
     }
     

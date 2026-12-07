@@ -1199,7 +1199,7 @@ void main() {
     );
 
     test(
-      'clears stale ringOn and rolls alarmDate back when timezone conversion crosses backward midnight',
+      'preserves ringOn when backward midnight shift leaves occurrence ahead today on non-matching repeat days',
       () {
         final schedule = TimezoneUtils.resolveEffectiveSchedule(
           selectedTime: DateTime(2026, 6, 9, 2, 30),
@@ -1213,7 +1213,166 @@ void main() {
 
         expect(schedule.dateTime, DateTime(2026, 6, 8, 22, 30));
         expect(schedule.date, DateTime(2026, 6, 8));
-        expect(schedule.ringOn, isFalse);
+        expect(schedule.ringOn, isTrue);
+
+        final tuesdayOnlyAlarm = _buildAlarm(
+          id: 'ny-backward-tue',
+          hour: schedule.dateTime.hour,
+          minute: schedule.dateTime.minute,
+          days: [false, true, false, false, false, false, false],
+          alarmDate: schedule.date.toString().substring(0, 11),
+          ringOn: schedule.ringOn,
+        );
+        expect(
+          Utils.getNextOccurrenceDateTime(
+            tuesdayOnlyAlarm,
+            now: DateTime(2026, 6, 8, 21, 0),
+            treatCurrentMinuteAsPassed: true,
+          ),
+          DateTime(2026, 6, 8, 22, 30),
+        );
+
+        final passedSchedule = TimezoneUtils.resolveEffectiveSchedule(
+          selectedTime: DateTime(2026, 6, 9, 2, 30),
+          selectedDate: DateTime(2026, 6, 9),
+          isFutureDate: true,
+          isTimezoneEnabled: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'America/New_York',
+          now: DateTime(2026, 6, 8, 23, 0),
+        );
+        expect(passedSchedule.ringOn, isFalse);
+      },
+    );
+
+    test(
+      'round-trips saved local schedule through editor restore without double conversion on update',
+      () {
+        final saveSchedule = TimezoneUtils.resolveScheduleWithOffset(
+          selectedTime: DateTime(2026, 6, 8, 22, 0),
+          selectedDate: DateTime(2026, 6, 8),
+          isFutureDate: false,
+          isTimezoneEnabled: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'Asia/Kolkata',
+          applyOffset: false,
+          offsetDuration: 0,
+          isOffsetBefore: true,
+          now: DateTime(2026, 6, 8, 21, 0),
+        );
+        expect(saveSchedule.baseDateTime, DateTime(2026, 6, 9, 3, 30));
+        expect(saveSchedule.date, DateTime(2026, 6, 9));
+        expect(saveSchedule.ringOn, isTrue);
+
+        final reopened = TimezoneUtils.restoreEditorScheduleFromLocal(
+          storedAlarmDate: saveSchedule.date,
+          storedAlarmTime: TimeOfDay.fromDateTime(saveSchedule.baseDateTime),
+          storedMainAlarmTime: null,
+          isSharedAlarmEnabled: false,
+          offsetDuration: 0,
+          isOffsetBefore: true,
+          storedRingOn: saveSchedule.ringOn,
+          isTimezoneEnabled: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'Asia/Kolkata',
+          now: DateTime(2026, 6, 8, 21, 0),
+        );
+        expect(reopened.selectedDate, DateTime(2026, 6, 8));
+        expect(reopened.selectedTime.hour, 22);
+        expect(reopened.selectedTime.minute, 0);
+
+        final updateSchedule = TimezoneUtils.resolveScheduleWithOffset(
+          selectedTime: reopened.selectedTime,
+          selectedDate: reopened.selectedDate,
+          isFutureDate: reopened.isFutureDate,
+          isTimezoneEnabled: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'Asia/Kolkata',
+          applyOffset: false,
+          offsetDuration: 0,
+          isOffsetBefore: true,
+          now: DateTime(2026, 6, 8, 21, 0),
+        );
+        expect(updateSchedule.baseDateTime, saveSchedule.baseDateTime);
+        expect(updateSchedule.date, saveSchedule.date);
+        expect(updateSchedule.ringOn, saveSchedule.ringOn);
+      },
+    );
+
+    test(
+      'computes shared alarm offsets from converted occurrence and preserves midnight rollover across edit round-trip',
+      () {
+        final kolkataBase = TimezoneUtils.resolveScheduleWithOffset(
+          selectedTime: DateTime(2026, 6, 8, 8, 0),
+          selectedDate: DateTime(2026, 6, 8),
+          isFutureDate: false,
+          isTimezoneEnabled: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'Asia/Kolkata',
+          applyOffset: true,
+          offsetDuration: 30,
+          isOffsetBefore: false,
+          now: DateTime(2026, 6, 8, 12, 0),
+        );
+        expect(kolkataBase.baseDateTime, DateTime(2026, 6, 8, 13, 30));
+        expect(kolkataBase.effectiveDateTime, DateTime(2026, 6, 8, 14, 0));
+
+        final midnightOffsetSave = TimezoneUtils.resolveScheduleWithOffset(
+          selectedTime: DateTime(2026, 6, 8, 18, 15),
+          selectedDate: DateTime(2026, 6, 8),
+          isFutureDate: false,
+          isTimezoneEnabled: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'Asia/Kolkata',
+          applyOffset: true,
+          offsetDuration: 30,
+          isOffsetBefore: false,
+          now: DateTime(2026, 6, 8, 21, 0),
+        );
+        expect(midnightOffsetSave.baseDateTime, DateTime(2026, 6, 8, 23, 45));
+        expect(midnightOffsetSave.effectiveDateTime, DateTime(2026, 6, 9, 0, 15));
+        expect(midnightOffsetSave.date, DateTime(2026, 6, 9));
+        expect(midnightOffsetSave.ringOn, isTrue);
+
+        final reopenedShared = TimezoneUtils.restoreEditorScheduleFromLocal(
+          storedAlarmDate: midnightOffsetSave.date,
+          storedAlarmTime: TimeOfDay.fromDateTime(
+            midnightOffsetSave.effectiveDateTime,
+          ),
+          storedMainAlarmTime: TimeOfDay.fromDateTime(
+            midnightOffsetSave.baseDateTime,
+          ),
+          isSharedAlarmEnabled: true,
+          offsetDuration: 30,
+          isOffsetBefore: false,
+          storedRingOn: midnightOffsetSave.ringOn,
+          isTimezoneEnabled: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'Asia/Kolkata',
+          now: DateTime(2026, 6, 8, 21, 0),
+        );
+        expect(reopenedShared.selectedDate, DateTime(2026, 6, 8));
+        expect(reopenedShared.selectedTime.hour, 18);
+        expect(reopenedShared.selectedTime.minute, 15);
+      },
+    );
+
+    test(
+      'validates system timezone IDs without forcing hardcoded fallback',
+      () {
+        expect(
+          TimezoneUtils.resolveSystemTimezoneId(
+            platformTimezoneId: 'America/New_York',
+          ),
+          'America/New_York',
+        );
+        expect(
+          TimezoneUtils.resolveSystemTimezoneId(
+            platformTimezoneId: 'Invalid/Zone',
+            now: DateTime.utc(2026, 6, 8, 12, 0),
+          ),
+          'UTC',
+        );
       },
     );
 
@@ -1235,5 +1394,43 @@ void main() {
         expect(schedule.ringOn, isTrue);
       },
     );
+  });
+
+  group('Retry schedule fingerprint comparison', () {
+    test('detects schedule edits while ignoring isEnabled state changes', () {
+      final snapshot = _buildAlarm(
+        id: 'local-1',
+        hour: 8,
+        minute: 0,
+        days: [true, false, false, false, false, false, false],
+        alarmDate: '2026-12-07 ',
+        ringOn: true,
+        isEnabled: false,
+      );
+      final sameScheduleReEnabled = _buildAlarm(
+        id: 'local-1',
+        hour: 8,
+        minute: 0,
+        days: [true, false, false, false, false, false, false],
+        alarmDate: '2026-12-07 ',
+        ringOn: true,
+        isEnabled: true,
+      );
+      final editedTime = _buildAlarm(
+        id: 'local-1',
+        hour: 9,
+        minute: 0,
+        days: [true, false, false, false, false, false, false],
+        alarmDate: '2026-12-07 ',
+        ringOn: true,
+        isEnabled: true,
+      );
+
+      expect(
+        Utils.hasMatchingAlarmSchedule(sameScheduleReEnabled, snapshot),
+        isTrue,
+      );
+      expect(Utils.hasMatchingAlarmSchedule(editedTime, snapshot), isFalse);
+    });
   });
 }

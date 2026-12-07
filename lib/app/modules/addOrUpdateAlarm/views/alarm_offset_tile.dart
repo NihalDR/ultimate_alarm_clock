@@ -97,13 +97,12 @@ class AlarmOffset extends StatelessWidget {
     final String direction = controller.isOffsetBefore.value
         ? 'before'.tr
         : 'after'.tr;
-    
-    final String mainTime = Utils.timeOfDayToString(
-      TimeOfDay.fromDateTime(controller.selectedTime.value)
-    );
-    
+
+    final DateTime baseScheduleTime =
+        controller.resolveEffectiveSchedule().dateTime;
+
     final DateTime offsetTime = Utils.calculateOffsetAlarmTime(
-      controller.selectedTime.value,
+      baseScheduleTime,
       controller.isOffsetBefore.value,
       controller.offsetDuration.value,
     );

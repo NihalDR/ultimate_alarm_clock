@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:timezone/timezone.dart' as tz;
 import 'package:timezone/data/latest.dart' as tz_data;
@@ -21,11 +20,15 @@ class TimezoneData {
 class TimezoneUtils {
   static bool _initialized = false;
 
-  static Future<void> init() async {
+  static void _ensureInitialized() {
     if (!_initialized) {
       tz_data.initializeTimeZones();
       _initialized = true;
     }
+  }
+
+  static Future<void> init() async {
+    _ensureInitialized();
   }
 
   static List<TimezoneData> getCommonTimezones() {
@@ -132,12 +135,100 @@ class TimezoneUtils {
     }
   }
 
-  static String getDeviceTimezoneId() {
+  static String resolveSystemTimezoneId({
+    String? platformTimezoneId,
+    DateTime? now,
+  }) {
+    _ensureInitialized();
+
+    if (platformTimezoneId != null &&
+        platformTimezoneId.isNotEmpty &&
+        tz.timeZoneDatabase.locations.containsKey(platformTimezoneId)) {
+      return platformTimezoneId;
+    }
+
     try {
-      if (Platform.isIOS || Platform.isAndroid) {
-        return tz.local.name;
+      final localName = tz.local.name;
+      if (localName != 'UTC' &&
+          tz.timeZoneDatabase.locations.containsKey(localName)) {
+        return localName;
       }
+    } catch (_) {}
+
+    final probeNow = now ?? DateTime.now();
+    if (probeNow.timeZoneOffset == Duration.zero &&
+        probeNow.timeZoneName.toUpperCase() == 'UTC') {
       return 'UTC';
+    }
+
+    final preferredIds = <String>[
+      'UTC',
+      'America/New_York',
+      'America/Chicago',
+      'America/Denver',
+      'America/Los_Angeles',
+      'America/Toronto',
+      'America/Vancouver',
+      'Europe/London',
+      'Europe/Paris',
+      'Europe/Berlin',
+      'Europe/Rome',
+      'Europe/Madrid',
+      'Europe/Amsterdam',
+      'Europe/Zurich',
+      'Europe/Stockholm',
+      'Europe/Moscow',
+      'Asia/Tokyo',
+      'Asia/Seoul',
+      'Asia/Shanghai',
+      'Asia/Hong_Kong',
+      'Asia/Singapore',
+      'Asia/Bangkok',
+      'Asia/Kolkata',
+      'Asia/Dubai',
+      'Australia/Sydney',
+      'Australia/Melbourne',
+      'Australia/Perth',
+      'Pacific/Auckland',
+      'America/Sao_Paulo',
+      'America/Mexico_City',
+      'Africa/Cairo',
+      'Africa/Johannesburg',
+      'Asia/Manila',
+      'Asia/Jakarta',
+      'Asia/Karachi',
+      'America/Argentina/Buenos_Aires',
+    ];
+    final orderedCandidates = <String>{
+      ...preferredIds,
+      ...tz.timeZoneDatabase.locations.keys,
+    };
+
+    String? offsetOnlyMatch;
+    for (final id in orderedCandidates) {
+      final location = tz.timeZoneDatabase.locations[id];
+      if (location == null) continue;
+      final candidateTime = tz.TZDateTime.from(probeNow.toUtc(), location);
+      if (candidateTime.timeZoneOffset == probeNow.timeZoneOffset) {
+        if (candidateTime.timeZoneName == probeNow.timeZoneName) {
+          return id;
+        }
+        offsetOnlyMatch ??= id;
+      }
+    }
+
+    return offsetOnlyMatch ?? 'UTC';
+  }
+
+  static String getDeviceTimezoneId({
+    String? platformTimezoneId,
+    DateTime? now,
+  }) {
+    try {
+      return resolveSystemTimezoneId(
+        platformTimezoneId: platformTimezoneId,
+        now: now,
+      );
     } catch (e) {
       return 'UTC';
     }
@@ -384,6 +475,36 @@ class TimezoneUtils {
     }
   }
 
+  static DateTime _convertWallClockBetweenTimezones({
+    required DateTime date,
+    required TimeOfDay time,
+    required String fromTimezoneId,
+    required String toTimezoneId,
+  }) {
+    _ensureInitialized();
+    final fromLocation = tz.getLocation(fromTimezoneId);
+    final toLocation = tz.getLocation(toTimezoneId);
+
+    final sourceTZDateTime = tz.TZDateTime(
+      fromLocation,
+      date.year,
+      date.month,
+      date.day,
+      time.hour,
+      time.minute,
+    );
+
+    final targetTZDateTime = tz.TZDateTime.from(sourceTZDateTime, toLocation);
+
+    return DateTime(
+      targetTZDateTime.year,
+      targetTZDateTime.month,
+      targetTZDateTime.day,
+      targetTZDateTime.hour,
+      targetTZDateTime.minute,
+    );
+  }
+
   /// Converts a [targetDate] and [targetTime] wall-clock schedule in
   /// [targetTimezoneId] into the equivalent wall-clock [DateTime] in
   /// [localTimezoneId].
@@ -393,27 +514,27 @@ class TimezoneUtils {
     required String targetTimezoneId,
     required String localTimezoneId,
   }) {
-    final targetLocation = tz.getLocation(targetTimezoneId);
-    final localLocation = tz.getLocation(localTimezoneId);
-
-    final targetTZDateTime = tz.TZDateTime(
-      targetLocation,
-      targetDate.year,
-      targetDate.month,
-      targetDate.day,
-      targetTime.hour,
-      targetTime.minute,
+    return _convertWallClockBetweenTimezones(
+      date: targetDate,
+      time: targetTime,
+      fromTimezoneId: targetTimezoneId,
+      toTimezoneId: localTimezoneId,
     );
+  }
 
-    final localTZDateTime =
-        tz.TZDateTime.from(targetTZDateTime, localLocation);
-
-    return DateTime(
-      localTZDateTime.year,
-      localTZDateTime.month,
-      localTZDateTime.day,
-      localTZDateTime.hour,
-      localTZDateTime.minute,
+  /// Converts a [localDate] and [localTime] wall-clock schedule in
+  /// [localTimezoneId] back into [targetTimezoneId].
+  static DateTime convertLocalDateTimeToTarget({
+    required DateTime localDate,
+    required TimeOfDay localTime,
+    required String localTimezoneId,
+    required String targetTimezoneId,
+  }) {
+    return _convertWallClockBetweenTimezones(
+      date: localDate,
+      time: localTime,
+      fromTimezoneId: localTimezoneId,
+      toTimezoneId: targetTimezoneId,
     );
   }
 
@@ -436,6 +557,13 @@ class TimezoneUtils {
       currentNow.year,
       currentNow.month,
       currentNow.day,
+    );
+    final nowMinute = DateTime(
+      currentNow.year,
+      currentNow.month,
+      currentNow.day,
+      currentNow.hour,
+      currentNow.minute,
     );
     final selectedDateOnly = DateTime(
       selectedDate.year,
@@ -467,9 +595,7 @@ class TimezoneUtils {
           converted.day,
         );
         final resolvedRingOn = convertedDateOnly.isAfter(todayOnly) ||
-            (convertedDateOnly.isAtSameMomentAs(selectedDateOnly) &&
-                !convertedDateOnly.isBefore(todayOnly) &&
-                isFutureDate);
+            (isFutureDate && !converted.isBefore(nowMinute));
         return (
           dateTime: converted,
           date: convertedDateOnly,
@@ -485,5 +611,208 @@ class TimezoneUtils {
       date: selectedDateOnly,
       ringOn: isFutureDate,
     );
+  }
+
+  /// Resolves the effective local occurrence plus optional shared-alarm offset,
+  /// deriving the persisted `alarmDate` and `ringOn` from the offset occurrence
+  /// when an offset shifts across midnight.
+  static ({
+    DateTime baseDateTime,
+    DateTime effectiveDateTime,
+    DateTime date,
+    bool ringOn,
+  }) resolveScheduleWithOffset({
+    required DateTime selectedTime,
+    required DateTime selectedDate,
+    required bool isFutureDate,
+    required bool isTimezoneEnabled,
+    required String targetTimezoneId,
+    required String localTimezoneId,
+    required bool applyOffset,
+    required int offsetDuration,
+    required bool isOffsetBefore,
+    DateTime? explicitTime,
+    DateTime? now,
+  }) {
+    final currentNow = now ?? DateTime.now();
+    final todayOnly = DateTime(
+      currentNow.year,
+      currentNow.month,
+      currentNow.day,
+    );
+    final nowMinute = DateTime(
+      currentNow.year,
+      currentNow.month,
+      currentNow.day,
+      currentNow.hour,
+      currentNow.minute,
+    );
+    final base = resolveEffectiveSchedule(
+      selectedTime: selectedTime,
+      selectedDate: selectedDate,
+      isFutureDate: isFutureDate,
+      isTimezoneEnabled: isTimezoneEnabled,
+      targetTimezoneId: targetTimezoneId,
+      localTimezoneId: localTimezoneId,
+      explicitTime: explicitTime,
+      now: currentNow,
+    );
+    final baseOnDate = DateTime(
+      base.date.year,
+      base.date.month,
+      base.date.day,
+      base.dateTime.hour,
+      base.dateTime.minute,
+    );
+
+    if (!applyOffset || offsetDuration == 0) {
+      return (
+        baseDateTime: baseOnDate,
+        effectiveDateTime: baseOnDate,
+        date: base.date,
+        ringOn: base.ringOn,
+      );
+    }
+
+    final offsetDateTime = isOffsetBefore
+        ? baseOnDate.subtract(Duration(minutes: offsetDuration))
+        : baseOnDate.add(Duration(minutes: offsetDuration));
+    final offsetDateOnly = DateTime(
+      offsetDateTime.year,
+      offsetDateTime.month,
+      offsetDateTime.day,
+    );
+    final resolvedRingOn = offsetDateOnly.isAfter(todayOnly) ||
+        (base.ringOn && !offsetDateTime.isBefore(nowMinute));
+    return (
+      baseDateTime: baseOnDate,
+      effectiveDateTime: offsetDateTime,
+      date: offsetDateOnly,
+      ringOn: resolvedRingOn,
+    );
+  }
+
+  /// Restores target-timezone editor fields (`selectedDate`, `selectedTime`,
+  /// `isFutureDate`) from persisted local scheduling fields so opening and
+  /// re-saving an existing timezone-enabled alarm never double-converts it.
+  static ({DateTime selectedDate, DateTime selectedTime, bool isFutureDate})
+      restoreEditorScheduleFromLocal({
+    required DateTime? storedAlarmDate,
+    required TimeOfDay storedAlarmTime,
+    TimeOfDay? storedMainAlarmTime,
+    required bool isSharedAlarmEnabled,
+    required int offsetDuration,
+    required bool isOffsetBefore,
+    required bool storedRingOn,
+    required bool isTimezoneEnabled,
+    required String targetTimezoneId,
+    required String localTimezoneId,
+    DateTime? now,
+  }) {
+    final currentNow = now ?? DateTime.now();
+    final todayOnly = DateTime(
+      currentNow.year,
+      currentNow.month,
+      currentNow.day,
+    );
+    final nowMinute = DateTime(
+      currentNow.year,
+      currentNow.month,
+      currentNow.day,
+      currentNow.hour,
+      currentNow.minute,
+    );
+    final localDateOnly = storedAlarmDate != null
+        ? DateTime(
+            storedAlarmDate.year,
+            storedAlarmDate.month,
+            storedAlarmDate.day,
+          )
+        : todayOnly;
+
+    DateTime baseLocalDateTime;
+    if (isSharedAlarmEnabled) {
+      final userEffectiveLocal = DateTime(
+        localDateOnly.year,
+        localDateOnly.month,
+        localDateOnly.day,
+        storedAlarmTime.hour,
+        storedAlarmTime.minute,
+      );
+      if (offsetDuration > 0) {
+        final unoffset = isOffsetBefore
+            ? userEffectiveLocal.add(Duration(minutes: offsetDuration))
+            : userEffectiveLocal.subtract(Duration(minutes: offsetDuration));
+        if (storedMainAlarmTime == null ||
+            (unoffset.hour == storedMainAlarmTime.hour &&
+                unoffset.minute == storedMainAlarmTime.minute)) {
+          baseLocalDateTime = unoffset;
+        } else {
+          baseLocalDateTime = DateTime(
+            localDateOnly.year,
+            localDateOnly.month,
+            localDateOnly.day,
+            storedMainAlarmTime.hour,
+            storedMainAlarmTime.minute,
+          );
+        }
+      } else {
+        final mainTime = storedMainAlarmTime ?? storedAlarmTime;
+        baseLocalDateTime = DateTime(
+          localDateOnly.year,
+          localDateOnly.month,
+          localDateOnly.day,
+          mainTime.hour,
+          mainTime.minute,
+        );
+      }
+    } else {
+      baseLocalDateTime = DateTime(
+        localDateOnly.year,
+        localDateOnly.month,
+        localDateOnly.day,
+        storedAlarmTime.hour,
+        storedAlarmTime.minute,
+      );
+    }
+
+    if (!isTimezoneEnabled ||
+        targetTimezoneId.isEmpty ||
+        localTimezoneId.isEmpty) {
+      return (
+        selectedDate: localDateOnly,
+        selectedTime: baseLocalDateTime,
+        isFutureDate: localDateOnly.isAfter(todayOnly) ||
+            (storedRingOn && !baseLocalDateTime.isBefore(nowMinute)),
+      );
+    }
+
+    try {
+      final restoredTarget = convertLocalDateTimeToTarget(
+        localDate: baseLocalDateTime,
+        localTime: TimeOfDay.fromDateTime(baseLocalDateTime),
+        localTimezoneId: localTimezoneId,
+        targetTimezoneId: targetTimezoneId,
+      );
+      final restoredDateOnly = DateTime(
+        restoredTarget.year,
+        restoredTarget.month,
+        restoredTarget.day,
+      );
+      final resolvedRingOn = restoredDateOnly.isAfter(todayOnly) ||
+          (storedRingOn && !baseLocalDateTime.isBefore(nowMinute));
+      return (
+        selectedDate: restoredDateOnly,
+        selectedTime: restoredTarget,
+        isFutureDate: resolvedRingOn,
+      );
+    } catch (e) {
+      debugPrint('Error restoring target timezone schedule: $e');
+      return (
+        selectedDate: localDateOnly,
+        selectedTime: baseLocalDateTime,
+        isFutureDate: storedRingOn,
+      );
+    }
   }
 }

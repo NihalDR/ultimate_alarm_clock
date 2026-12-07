@@ -750,6 +750,25 @@ class Utils {
     return null;
   }
 
+  /// Returns whether [a] and [b] represent the same schedule-defining fields
+  /// so deferred retries and stale-refresh guards never overwrite newer edits.
+  static bool hasMatchingAlarmSchedule(AlarmModel a, AlarmModel b) {
+    if (a.alarmTime != b.alarmTime ||
+        a.minutesSinceMidnight != b.minutesSinceMidnight ||
+        a.alarmDate != b.alarmDate ||
+        a.ringOn != b.ringOn ||
+        a.isSharedAlarmEnabled != b.isSharedAlarmEnabled ||
+        a.days.length != b.days.length) {
+      return false;
+    }
+    for (int i = 0; i < a.days.length; i++) {
+      if (a.days[i] != b.days[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// Selects the next scheduled alarm ([wantNextAlarm] = `true`) or the
   /// currently ringing alarm ([wantNextAlarm] = `false`) from [alarms].
   ///

@@ -420,6 +420,96 @@ class FirestoreDb {
         .update(AlarmModel.toMap(alarmRecord));
   }
 
+  static Future<void> _disableSharedAlarmInSqlite(
+    AlarmModel alarmRecord,
+  ) async {
+    final sql = await FirestoreDb().getSQLiteDatabase();
+    await sql!.update(
+      'alarms',
+      {'isEnabled': 0},
+      where:
+          'alarmID = ? AND isEnabled = 1 AND minutesSinceMidnight = ? AND alarmDate = ? AND ringOn = ?',
+      whereArgs: [
+        alarmRecord.alarmID,
+        alarmRecord.minutesSinceMidnight,
+        alarmRecord.alarmDate,
+        alarmRecord.ringOn ? 1 : 0,
+      ],
+    );
+  }
+
+  /// Disables a shared alarm at SQLite and Firestore boundaries using a
+  /// transaction so retries repair incomplete writes without overwriting edits.
+  static Future<({bool sqliteCommitted, bool persisted})> disableSharedAlarm(
+    UserModel? user,
+    AlarmModel alarmRecord,
+  ) async {
+    alarmRecord.isEnabled = false;
+    bool sqliteCommitted = false;
+    try {
+      await _disableSharedAlarmInSqlite(alarmRecord);
+      sqliteCommitted = true;
+
+      final committed = await _disableSharedDocIfUnchanged(user, alarmRecord);
+      return (sqliteCommitted: sqliteCommitted, persisted: committed);
+    } catch (e) {
+      debugPrint(
+        'Failed to disable shared alarm ${alarmRecord.firestoreId}: $e',
+      );
+      return (sqliteCommitted: sqliteCommitted, persisted: false);
+    }
+  }
+
+  /// Retries only the incomplete shared disable write if Firestore still holds
+  /// the unmodified enabled alarm matching [expectedSnapshot].
+  static Future<bool> retryDisableSharedAlarm(
+    UserModel? user,
+    AlarmModel expectedSnapshot, {
+    required bool repairFirestoreOnly,
+  }) async {
+    try {
+      if (!repairFirestoreOnly) {
+        await _disableSharedAlarmInSqlite(expectedSnapshot);
+      }
+      return await _disableSharedDocIfUnchanged(user, expectedSnapshot);
+    } catch (e) {
+      debugPrint(
+        'Retry disable failed for shared alarm ${expectedSnapshot.firestoreId}: $e',
+      );
+      return false;
+    }
+  }
+
+  static Future<bool> _disableSharedDocIfUnchanged(
+    UserModel? user,
+    AlarmModel expectedSnapshot,
+  ) async {
+    final docId = expectedSnapshot.firestoreId;
+    if (docId == null || docId.isEmpty) {
+      return false;
+    }
+    final docRef = _firebaseFirestore.collection('sharedAlarms').doc(docId);
+    return _firebaseFirestore.runTransaction<bool>((tx) async {
+      final snapshot = await tx.get(docRef);
+      if (!snapshot.exists) {
+        return true;
+      }
+      final liveAlarm = AlarmModel.fromDocumentSnapshot(
+        documentSnapshot: snapshot,
+        user: user,
+      );
+      if (!liveAlarm.isEnabled) {
+        return true;
+      }
+      if (!Utils.hasMatchingAlarmSchedule(liveAlarm, expectedSnapshot) ||
+          liveAlarm.label != expectedSnapshot.label) {
+        return false;
+      }
+      tx.update(docRef, {'isEnabled': false});
+      return true;
+    });
+  }
+
 static Future<String> userExists(String email) async {
   final querySnapshot = await _firebaseFirestore
       .collection('users')

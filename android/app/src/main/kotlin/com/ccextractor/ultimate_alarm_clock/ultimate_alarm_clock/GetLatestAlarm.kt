@@ -71,7 +71,12 @@ fun getLatestAlarm(db: SQLiteDatabase, wantNextAlarm: Boolean, profile: String,c
                         Log.d("LocalAlarm", "Found better alarm for today: ID=${alarm.alarmId}, time=${alarm.alarmTime}")
                     }
                 } else {
-                    nextDays = getDaysUntilNextAlarm(alarm.days, currentDay)
+                    val searchFromTomorrow = alarm.days[currentDay] == '1' && timeDif <= -1L
+                    nextDays = getDaysUntilNextAlarm(
+                        alarm.days,
+                        currentDay,
+                        startFromTomorrow = searchFromTomorrow
+                    )
                     Log.d("LocalAlarm", "Days until next occurrence: $nextDays")
                     
                     if (nextDays == 0) {
@@ -210,7 +215,11 @@ fun getTimeDifferenceInMillis(timeString: String): Long {
 }
 
 
-fun getDaysUntilNextAlarm(alarmDays: String, currentDay: Int): Int {
+fun getDaysUntilNextAlarm(
+    alarmDays: String,
+    currentDay: Int,
+    startFromTomorrow: Boolean = false
+): Int {
     // Validate that the alarmDays string has exactly 7 characters
     if (alarmDays.length != 7) {
         throw IllegalArgumentException("The alarmDays string must have exactly 7 characters")
@@ -219,15 +228,16 @@ fun getDaysUntilNextAlarm(alarmDays: String, currentDay: Int): Int {
     // Convert the string into a list of integers (0 or 1) representing the alarm status for each day
     val alarms = alarmDays.map { it.toString().toInt() }
 
-    // Loop through the days starting from the current day to find the next "on" (1)
-    for (i in 0 until 7) {
+    // Loop through the days starting from today (or tomorrow once today's time passed)
+    val startOffset = if (startFromTomorrow) 1 else 0
+    for (i in startOffset until 7) {
         val dayToCheck = (currentDay + i) % 7  // Wrap around the week using modulo
         if (alarms[dayToCheck] == 1) {
             return i  // Return the number of days until the next alarm is on
         }
     }
 
-    // If no alarms are on in the week, return -1
+    // Only today matched or no days are enabled: return 0 for same-weekday wraparound
     return 0
 }
 
@@ -303,8 +313,8 @@ fun getDaysFromCurrentDate(dateString: String): Long {
         return -1
     }
 
-    // Convert the difference in milliseconds to days
-    return TimeUnit.MILLISECONDS.toDays(differenceInMillis)
+    // Midnight-to-midnight spans are 23, 24, or 25 hours across DST changes.
+    return Math.round(differenceInMillis.toDouble() / TimeUnit.DAYS.toMillis(1))
 }
 
 

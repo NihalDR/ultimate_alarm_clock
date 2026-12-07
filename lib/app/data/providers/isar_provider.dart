@@ -519,6 +519,109 @@ class IsarDb {
     }
   }
 
+  static Future<void> _disableLocalAlarmInSqlite(AlarmModel alarmRecord) async {
+    if (alarmRecord.isSharedAlarmEnabled) {
+      return;
+    }
+    final sql = await IsarDb().getAlarmSQLiteDatabase();
+    await sql!.update(
+      'alarms',
+      {'isEnabled': 0},
+      where:
+          'alarmID = ? AND isEnabled = 1 AND minutesSinceMidnight = ? AND alarmDate = ? AND ringOn = ?',
+      whereArgs: [
+        alarmRecord.alarmID,
+        alarmRecord.minutesSinceMidnight,
+        alarmRecord.alarmDate,
+        alarmRecord.ringOn ? 1 : 0,
+      ],
+    );
+  }
+
+  /// Disables a local alarm across Isar and SQLite boundaries so a failed
+  /// SQLite sync can later retry only the incomplete write safely.
+  static Future<({bool isarCommitted, bool persisted})> disableLocalAlarm(
+    AlarmModel alarmRecord,
+  ) async {
+    alarmRecord.isEnabled = false;
+    bool isarCommitted = false;
+    try {
+      final isarProvider = IsarDb();
+      final db = await isarProvider.db;
+      await db.writeTxn(() async {
+        await db.alarmModels.put(alarmRecord);
+      });
+      isarCommitted = true;
+
+      final detailedMessage =
+          buildDetailedAlarmUpdateMessage(alarmRecord, 'LOCAL');
+      await IsarDb().insertLog(
+        detailedMessage,
+        status: Status.success,
+        type: LogType.normal,
+      );
+
+      await _disableLocalAlarmInSqlite(alarmRecord);
+      return (isarCommitted: true, persisted: true);
+    } catch (e) {
+      debugPrint('Failed to disable local alarm ${alarmRecord.alarmID}: $e');
+      return (isarCommitted: isarCommitted, persisted: false);
+    }
+  }
+
+  /// Retries only the incomplete local disable write if the persisted record
+  /// still matches [expectedSnapshot], leaving newer user edits untouched.
+  static Future<bool> retryDisableLocalAlarm(
+    AlarmModel expectedSnapshot, {
+    required bool repairSqliteOnly,
+  }) async {
+    try {
+      final isarProvider = IsarDb();
+      final db = await isarProvider.db;
+
+      if (repairSqliteOnly) {
+        final current = await db.alarmModels
+            .filter()
+            .alarmIDEqualTo(expectedSnapshot.alarmID)
+            .findFirst();
+        if (current == null ||
+            current.isEnabled ||
+            !Utils.hasMatchingAlarmSchedule(current, expectedSnapshot) ||
+            current.label != expectedSnapshot.label) {
+          return false;
+        }
+      } else {
+        var updatedInIsar = false;
+        await db.writeTxn(() async {
+          final current = await db.alarmModels
+              .filter()
+              .alarmIDEqualTo(expectedSnapshot.alarmID)
+              .findFirst();
+          if (current == null ||
+              !current.isEnabled ||
+              !Utils.hasMatchingAlarmSchedule(current, expectedSnapshot) ||
+              current.label != expectedSnapshot.label) {
+            return;
+          }
+          current.isEnabled = false;
+          await db.alarmModels.put(current);
+          updatedInIsar = true;
+        });
+        if (!updatedInIsar) {
+          return false;
+        }
+      }
+
+      await _disableLocalAlarmInSqlite(expectedSnapshot);
+      return true;
+    } catch (e) {
+      debugPrint(
+        'Retry disable failed for local alarm ${expectedSnapshot.alarmID}: $e',
+      );
+      return false;
+    }
+  }
+
   
   static Future<void> fixMaxSnoozeCountInAlarms() async {
     final isarProvider = IsarDb();

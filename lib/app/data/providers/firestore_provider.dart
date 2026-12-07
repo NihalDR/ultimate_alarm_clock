@@ -493,6 +493,31 @@ class FirestoreDb {
     }
   }
 
+  static AlarmModel canonicalSharedAlarmRecord(AlarmModel alarmRecord) {
+    final canonicalPayload = buildSharedUpdatePayload(
+      liveData: null,
+      alarmRecord: alarmRecord,
+    );
+    return AlarmModel.fromMap(canonicalPayload);
+  }
+
+  static bool matchesRemoteSharedAlarmDocument(
+    Map<String, dynamic> liveData,
+    AlarmModel alarmRecord,
+  ) {
+    final liveMap = Map<String, dynamic>.from(liveData);
+    liveMap.putIfAbsent(
+      'firestoreId',
+      () => alarmRecord.firestoreId ?? liveData['firestoreId'],
+    );
+    liveMap.putIfAbsent('alarmID', () => alarmRecord.alarmID);
+    final liveAlarm = AlarmModel.fromMap(liveMap);
+    final canonicalRecord = canonicalSharedAlarmRecord(alarmRecord);
+    return liveAlarm.isEnabled == canonicalRecord.isEnabled &&
+        liveAlarm.label == canonicalRecord.label &&
+        Utils.hasMatchingAlarmSchedule(liveAlarm, canonicalRecord);
+  }
+
   static Future<bool> _isRemoteSharedAlarmMatching(
     AlarmModel alarmRecord,
   ) async {
@@ -506,15 +531,7 @@ class FirestoreDb {
       return false;
     }
     final rawData = snapshot.data() as Map<String, dynamic>? ?? {};
-    final liveMap = <String, dynamic>{
-      ...rawData,
-      'firestoreId': docId,
-      'alarmID': rawData['alarmID'] ?? alarmRecord.alarmID,
-    };
-    final liveAlarm = AlarmModel.fromMap(liveMap);
-    return liveAlarm.isEnabled == alarmRecord.isEnabled &&
-        liveAlarm.label == alarmRecord.label &&
-        Utils.hasMatchingAlarmSchedule(liveAlarm, alarmRecord);
+    return matchesRemoteSharedAlarmDocument(rawData, alarmRecord);
   }
 
   static String _sharedSerializationKey(AlarmModel alarmRecord) {

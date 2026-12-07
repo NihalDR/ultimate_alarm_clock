@@ -50,6 +50,9 @@ fun getLatestAlarm(db: SQLiteDatabase, wantNextAlarm: Boolean, profile: String,c
         val nowMillis = System.currentTimeMillis()
         do {
             alarm = AlarmModel.fromCursor(cursor)
+            val hasTargetZoneSchedule = alarm.isTimezoneEnabled == 1 &&
+                AlarmUtils.resolveExactTimeZone(alarm.timezoneId) != null &&
+                !alarm.targetAlarmTime.isNullOrBlank()
             val targetZoneInterval = AlarmUtils.computeTargetZoneIntervalMillis(
                 days = alarm.days,
                 ringOn = alarm.ringOn,
@@ -65,6 +68,8 @@ fun getLatestAlarm(db: SQLiteDatabase, wantNextAlarm: Boolean, profile: String,c
                     setAlarm = alarm
                     Log.d("LocalAlarm", "Found better target-zone alarm: ID=${alarm.alarmId}, tz=${alarm.timezoneId}, targetTime=${alarm.targetAlarmTime}, interval=$targetZoneInterval")
                 }
+                continue
+            } else if (hasTargetZoneSchedule) {
                 continue
             }
             val dayfromToday = if (alarm.ringOn == 0) {
@@ -380,7 +385,7 @@ fun checkActiveSharedAlarm(context: Context): Map<String, Any>? {
     Log.d("SharedAlarm", "Time until shared alarm: $timeToAlarm ms")
 
 
-    if (!schedule.shouldClearCache && timeToAlarm > 0L) {
+    if (!schedule.shouldClearCache && !schedule.isRetryableLookupError && timeToAlarm > 0L) {
         val alarmData = mapOf<String, Any>(
             "interval" to timeToAlarm,
             "isActivity" to isActivityEnabled,

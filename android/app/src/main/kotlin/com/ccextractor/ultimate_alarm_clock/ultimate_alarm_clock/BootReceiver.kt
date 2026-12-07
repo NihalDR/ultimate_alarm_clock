@@ -113,6 +113,11 @@ class BootReceiver : BroadcastReceiver() {
             )
             val intervalToAlarm = schedule.intervalToAlarm
 
+            if (schedule.isRetryableLookupError) {
+                Log.w("BootReceiver", "Transient metadata lookup failure for shared alarm $sharedAlarmId; preserving cache")
+                return
+            }
+
             if (schedule.shouldClearCache || intervalToAlarm <= 0L) {
                 Log.d("BootReceiver", "⏰ Shared alarm has no valid future/grace occurrence, clearing cache")
                 clearSharedAlarmData(context)

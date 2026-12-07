@@ -305,6 +305,7 @@ class SplashScreenController extends GetxController {
                     latestAlarm,
                     intervaltoAlarm,
                     isShared: latestAlarm.isSharedAlarmEnabled,
+                    scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
                   ),
                 );
 

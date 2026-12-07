@@ -873,6 +873,29 @@ class IsarDb {
     });
   }
 
+  static Future<AlarmModel?> findLocalAlarmById(String alarmId) async {
+    if (alarmId.isEmpty) {
+      return null;
+    }
+    final isarProvider = IsarDb();
+    final db = await isarProvider.db;
+    return db.alarmModels.filter().alarmIDEqualTo(alarmId).findFirst();
+  }
+
+  static Future<bool> hasEnabledSqliteAlarm(String alarmId) async {
+    if (alarmId.isEmpty) {
+      return false;
+    }
+    final sql = await IsarDb().getAlarmSQLiteDatabase();
+    final rows = await sql!.query(
+      'alarms',
+      columns: ['alarmID'],
+      where: 'alarmID = ? AND isEnabled = 1',
+      whereArgs: [alarmId],
+    );
+    return rows.isNotEmpty;
+  }
+
   
   static Future<void> fixMaxSnoozeCountInAlarms() async {
     final isarProvider = IsarDb();

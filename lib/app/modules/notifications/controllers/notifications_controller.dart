@@ -122,11 +122,16 @@ class NotificationsController extends GetxController {
           alarm,
           intervalToAlarm,
           isShared: true,
+          scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
         ),
       );
       
       // Update the home controller's shared alarm cache
-      await homeController.updateSharedAlarmCache(alarm, intervalToAlarm);
+      await homeController.updateSharedAlarmCache(
+        alarm,
+        intervalToAlarm,
+        scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
+      );
       
       // Update tracking in home controller
       homeController.lastScheduledAlarmId = alarm.firestoreId ?? '';

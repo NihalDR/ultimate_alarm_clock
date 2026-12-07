@@ -79,7 +79,7 @@
             android:name=".SmartControlCombinationService"
             android:foregroundServiceType="systemExempted"
             android:enabled="true"
-            android:exported="true"></service>
+            android:exported="false"></service>
 
         <service
             android:name=".SpotifyPlayerService"

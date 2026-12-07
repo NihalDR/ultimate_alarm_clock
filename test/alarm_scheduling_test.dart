@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
@@ -2361,14 +2362,30 @@ void main() {
           now: DateTime(2026, 1, 15, 2, 0),
           localTimezoneId: 'America/New_York',
         );
-        expect(winterOccurrence, DateTime(2026, 1, 15, 3, 0));
+        expect(winterOccurrence.year, 2026);
+        expect(winterOccurrence.month, 1);
+        expect(winterOccurrence.day, 15);
+        expect(winterOccurrence.hour, 3);
+        expect(winterOccurrence.minute, 0);
+        expect(
+          winterOccurrence.millisecondsSinceEpoch,
+          DateTime.utc(2026, 1, 15, 8, 0).millisecondsSinceEpoch,
+        );
 
         final summerOccurrence = Utils.getNextOccurrenceDateTime(
           dailyUtc0800,
           now: DateTime(2026, 7, 15, 2, 0),
           localTimezoneId: 'America/New_York',
         );
-        expect(summerOccurrence, DateTime(2026, 7, 15, 4, 0));
+        expect(summerOccurrence.year, 2026);
+        expect(summerOccurrence.month, 7);
+        expect(summerOccurrence.day, 15);
+        expect(summerOccurrence.hour, 4);
+        expect(summerOccurrence.minute, 0);
+        expect(
+          summerOccurrence.millisecondsSinceEpoch,
+          DateTime.utc(2026, 7, 15, 8, 0).millisecondsSinceEpoch,
+        );
 
         // 2. Fall-back repeated local hour (Nov 1, 2026 in NY: 05:30 UTC vs 06:30 UTC both = 01:30 local)
         final nov1Early = _buildAlarm(
@@ -2410,8 +2427,14 @@ void main() {
           now: fixedNov1Before,
           localTimezoneId: 'UTC',
         );
-        expect(earlyInstant, DateTime(2026, 11, 1, 5, 30));
-        expect(lateInstant, DateTime(2026, 11, 1, 6, 30));
+        expect(
+          earlyInstant.millisecondsSinceEpoch,
+          DateTime.utc(2026, 11, 1, 5, 30).millisecondsSinceEpoch,
+        );
+        expect(
+          lateInstant.millisecondsSinceEpoch,
+          DateTime.utc(2026, 11, 1, 6, 30).millisecondsSinceEpoch,
+        );
         expect(lateInstant.difference(earlyInstant), const Duration(hours: 1));
         expect(
           Utils.getMinutesUntilNextOccurrence(
@@ -2451,53 +2474,7 @@ void main() {
         expect(restoredLate.selectedTime.hour, 6);
         expect(restoredLate.selectedTime.minute, 30);
 
-        // 3. Spring-forward gap wall clock preservation under America/New_York
-        final previousLocal = tz.local;
-        tz.setLocalLocation(tz.getLocation('America/New_York'));
-        try {
-          final springTarget = TimezoneUtils.convertLocalDateTimeToTarget(
-            localDate: DateTime(2027, 3, 14),
-            localTime: const TimeOfDay(hour: 2, minute: 30),
-            localTimezoneId: 'America/New_York',
-            targetTimezoneId: 'UTC',
-          );
-          expect(springTarget.year, 2027);
-          expect(springTarget.month, 3);
-          expect(springTarget.day, 14);
-          expect(springTarget.hour, 7);
-          expect(springTarget.minute, 30);
-
-          final restoredGapTarget = TimezoneUtils.restoreEditorScheduleFromTarget(
-            storedTargetTime: const TimeOfDay(hour: 2, minute: 30),
-            storedTargetDate: DateTime(2027, 3, 14),
-            storedRingOn: true,
-            targetTimezoneId: 'UTC',
-            localTimezoneId: 'America/New_York',
-            now: DateTime(2027, 3, 13, 12, 0),
-          );
-          expect(restoredGapTarget.selectedDate, DateTime(2027, 3, 14));
-          expect(restoredGapTarget.selectedTime.hour, 2);
-          expect(restoredGapTarget.selectedTime.minute, 30);
-
-          final restoredGapLocal = TimezoneUtils.restoreEditorScheduleFromLocal(
-            storedAlarmDate: DateTime(2027, 3, 13),
-            storedAlarmTime: const TimeOfDay(hour: 21, minute: 30),
-            storedMainAlarmTime: const TimeOfDay(hour: 21, minute: 30),
-            isSharedAlarmEnabled: false,
-            offsetDuration: 0,
-            isOffsetBefore: true,
-            storedRingOn: true,
-            isTimezoneEnabled: true,
-            targetTimezoneId: 'UTC',
-            localTimezoneId: 'America/New_York',
-            now: DateTime(2027, 3, 13, 12, 0),
-          );
-          expect(restoredGapLocal.selectedDate, DateTime(2027, 3, 14));
-          expect(restoredGapLocal.selectedTime.hour, 2);
-          expect(restoredGapLocal.selectedTime.minute, 30);
-        } finally {
-          tz.setLocalLocation(previousLocal);
-        }
+        // 3. Spring-forward gap wall clock preservation is verified in a dedicated TZ=America/New_York process test below.
 
         // 4. Unified parseIsOffsetBefore handles bool and int consistently
         expect(TimezoneUtils.parseIsOffsetBefore(0), isFalse);
@@ -2817,7 +2794,12 @@ void main() {
           now: thu2300Utc,
           localTimezoneId: 'UTC',
         );
-        expect(nextMemberOcc, DateTime(2026, 12, 10, 23, 45));
+        expect(
+          nextMemberOcc.millisecondsSinceEpoch,
+          DateTime.utc(2026, 12, 10, 23, 45).millisecondsSinceEpoch,
+        );
+        expect(nextMemberOcc.hour, 23);
+        expect(nextMemberOcc.minute, 45);
 
         // 6. Target-zone offset landing in repeated NY hour preserves distinct instants (01:45 EDT vs 01:45 EST)
         final earlyShifted = TimezoneUtils.shiftTargetWallClock(
@@ -2973,6 +2955,376 @@ void main() {
             scheduledTriggerAtMs: lateTriggerMs,
           ),
           isTrue,
+        );
+      },
+    );
+
+    test(
+      'DST-gap restoration preserves picker time under host America/New_York TZ',
+      () {
+        if (Platform.environment['TZ'] != 'America/New_York') {
+          var dir = File(Platform.resolvedExecutable).parent;
+          var flutterExe = Platform.isWindows ? 'flutter.bat' : 'flutter';
+          for (var i = 0; i < 8; i++) {
+            final candidate = File(
+              '${dir.path}${Platform.pathSeparator}bin${Platform.pathSeparator}${Platform.isWindows ? 'flutter.bat' : 'flutter'}',
+            );
+            if (candidate.existsSync()) {
+              flutterExe = candidate.path;
+              break;
+            }
+            dir = dir.parent;
+          }
+          final result = Process.runSync(
+            flutterExe,
+            [
+              'test',
+              '--plain-name',
+              'DST-gap restoration preserves picker time under host America/New_York TZ',
+              'test/alarm_scheduling_test.dart',
+            ],
+            environment: {'TZ': 'America/New_York'},
+          );
+          expect(
+            result.exitCode,
+            0,
+            reason: 'Subprocess failed:\n${result.stdout}\n${result.stderr}',
+          );
+          return;
+        }
+
+        // Proof that host plain DateTime cannot represent 02:30 during NY spring-forward gap.
+        final plainGap = DateTime(2027, 3, 14, 2, 30);
+        expect(plainGap.hour, isNot(2));
+
+        final springTarget = TimezoneUtils.convertLocalDateTimeToTarget(
+          localDate: DateTime(2027, 3, 14),
+          localTime: const TimeOfDay(hour: 2, minute: 30),
+          localTimezoneId: 'America/New_York',
+          targetTimezoneId: 'UTC',
+        );
+        expect(springTarget.year, 2027);
+        expect(springTarget.month, 3);
+        expect(springTarget.day, 14);
+        expect(springTarget.hour, 7);
+        expect(springTarget.minute, 30);
+
+        final restoredGapTarget = TimezoneUtils.restoreEditorScheduleFromTarget(
+          storedTargetTime: const TimeOfDay(hour: 2, minute: 30),
+          storedTargetDate: DateTime(2027, 3, 14),
+          storedRingOn: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'America/New_York',
+          now: DateTime(2027, 3, 13, 12, 0),
+        );
+        expect(restoredGapTarget.selectedDate, DateTime(2027, 3, 14));
+        expect(restoredGapTarget.selectedTime.hour, 2);
+        expect(restoredGapTarget.selectedTime.minute, 30);
+
+        final restoredGapLocal = TimezoneUtils.restoreEditorScheduleFromLocal(
+          storedAlarmDate: DateTime(2027, 3, 13),
+          storedAlarmTime: const TimeOfDay(hour: 21, minute: 30),
+          storedMainAlarmTime: const TimeOfDay(hour: 21, minute: 30),
+          isSharedAlarmEnabled: false,
+          offsetDuration: 0,
+          isOffsetBefore: true,
+          storedRingOn: true,
+          isTimezoneEnabled: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'America/New_York',
+          now: DateTime(2027, 3, 13, 12, 0),
+        );
+        expect(restoredGapLocal.selectedDate, DateTime(2027, 3, 14));
+        expect(restoredGapLocal.selectedTime.hour, 2);
+        expect(restoredGapLocal.selectedTime.minute, 30);
+      },
+    );
+
+    test(
+      'CodeRabbit follow-up regressions: member Firestore repair matching, repeating native args, SQLite replay guard, ambiguous fall-back truncation, spring-forward +1440m lookback, past dated before-offset, and dated local effective date',
+      () async {
+        // 1. Canonical Firestore mirror comparison matches member offset-adjusted record
+        final memberToggled = _buildAlarm(
+          id: 'member-toggle-1',
+          firestoreId: 'shared-member-1',
+          hour: 8,
+          minute: 30,
+          days: [true, false, false, false, false, false, false],
+        )
+          ..isEnabled = false
+          ..isSharedAlarmEnabled = true
+          ..mainAlarmTime = '08:00'
+          ..memberOffsetMinutes = 30
+          ..memberOffsetBefore = false
+          ..offsetDetails = [
+            {
+              'userId': 'member-u1',
+              'offsetDuration': 30,
+              'isOffsetBefore': false,
+              'offsettedTime': '08:30',
+            }
+          ];
+        final committedRemoteDoc = FirestoreDb.buildSharedUpdatePayload(
+          liveData: null,
+          alarmRecord: memberToggled,
+        );
+        expect(
+          FirestoreDb.matchesRemoteSharedAlarmDocument(
+            committedRemoteDoc,
+            memberToggled,
+          ),
+          isTrue,
+        );
+
+        // 2. Repeating shared alarm native/cache args preserve main time + member offset
+        final repeatingCrossMidnight = _buildAlarm(
+          id: 'rep-cross-midnight',
+          firestoreId: 'rep-cross-midnight',
+          hour: 1,
+          minute: 30,
+          days: [true, false, false, false, false, false, false], // Mon
+        )
+          ..isSharedAlarmEnabled = true
+          ..isTimezoneEnabled = true
+          ..timezoneId = 'UTC'
+          ..mainAlarmTime = '23:30'
+          ..mainTargetAlarmTime = '23:30'
+          ..targetAlarmTime = '01:30'
+          ..memberOffsetMinutes = 120
+          ..memberOffsetBefore = false;
+        final cacheArgs = HomeController.buildSharedCacheArguments(
+          repeatingCrossMidnight,
+          3600000,
+          scheduledTriggerAtMs: 1700000000000,
+        );
+        expect(cacheArgs['targetAlarmTime'], '23:30');
+        expect(cacheArgs['mainAlarmTime'], '23:30');
+        expect(cacheArgs['memberOffsetMinutes'], 120);
+        expect(cacheArgs['memberOffsetBefore'], isFalse);
+        expect(cacheArgs['scheduledTriggerAtMs'], 1700000000000);
+
+        // 3. Replayed ignore event does NOT acknowledge while SQLite repair fails after Isar disabled
+        final halfDisabledLocal = _buildAlarm(
+          id: 'half-disabled-1',
+          hour: 8,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2026-12-07 ',
+          ringOn: true,
+        )..isEnabled = false;
+        final triggerMs = DateTime(2026, 12, 7, 8, 0).millisecondsSinceEpoch;
+        var scheduledRetry = false;
+        final ackWhenRepairFails =
+            await HomeController.reconcilePendingLocalDisableReplay(
+          alarmId: 'half-disabled-1',
+          scheduledTriggerAtMs: triggerMs,
+          hasEnabledSqliteRow: (_) async => true,
+          findLocalAlarm: (_) async => halfDisabledLocal,
+          retryRepairSqlite: (_) async =>
+              (isarCommitted: true, persisted: false, conflicted: false),
+          scheduleSqliteRetry: (_) {
+            scheduledRetry = true;
+          },
+        );
+        expect(ackWhenRepairFails, isFalse);
+        expect(scheduledRetry, isTrue);
+
+        final ackAfterRepairSucceeds =
+            await HomeController.reconcilePendingLocalDisableReplay(
+          alarmId: 'half-disabled-1',
+          scheduledTriggerAtMs: triggerMs,
+          hasEnabledSqliteRow: (_) async => true,
+          findLocalAlarm: (_) async => halfDisabledLocal,
+          retryRepairSqlite: (_) async =>
+              (isarCommitted: true, persisted: true, conflicted: false),
+          scheduleSqliteRetry: (_) {},
+        );
+        expect(ackAfterRepairSucceeds, isTrue);
+
+        // 4. Epoch-preserving minute handling on Nov 1, 2026 fall-back (05:30 UTC vs 06:30 UTC)
+        final first0130Ny = tz.TZDateTime.fromMillisecondsSinceEpoch(
+          tz.getLocation('America/New_York'),
+          DateTime.utc(2026, 11, 1, 5, 30, 45).millisecondsSinceEpoch,
+        );
+        final second0130Ny = tz.TZDateTime.fromMillisecondsSinceEpoch(
+          tz.getLocation('America/New_York'),
+          DateTime.utc(2026, 11, 1, 6, 30, 45).millisecondsSinceEpoch,
+        );
+        final restoredFirst = TimezoneUtils.restoreEditorScheduleFromTarget(
+          storedTargetTime: const TimeOfDay(hour: 4, minute: 15),
+          storedTargetDate: DateTime(2026, 11, 1),
+          storedRingOn: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'America/New_York',
+          offsetDuration: 90,
+          isOffsetBefore: false,
+          now: first0130Ny,
+        );
+        final restoredSecond = TimezoneUtils.restoreEditorScheduleFromTarget(
+          storedTargetTime: const TimeOfDay(hour: 4, minute: 15),
+          storedTargetDate: DateTime(2026, 11, 1),
+          storedRingOn: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'America/New_York',
+          offsetDuration: 90,
+          isOffsetBefore: false,
+          now: second0130Ny,
+        );
+        expect(restoredFirst.isFutureDate, isTrue);
+        expect(restoredSecond.isFutureDate, isFalse);
+
+        final fallBackTargetMember = _buildAlarm(
+          id: 'fallback-target-distinguish',
+          hour: 1,
+          minute: 45,
+          days: List<bool>.filled(7, true),
+        )
+          ..isSharedAlarmEnabled = true
+          ..isTimezoneEnabled = true
+          ..timezoneId = 'UTC'
+          ..mainTargetAlarmTime = '04:15'
+          ..mainTargetAlarmDate = '2026-11-01'
+          ..targetAlarmTime = '05:45'
+          ..targetAlarmDate = '2026-11-01'
+          ..ringOn = true
+          ..memberOffsetMinutes = 90
+          ..memberOffsetBefore = false;
+        expect(
+          Utils.getMinutesUntilNextOccurrence(
+            fallBackTargetMember,
+            now: first0130Ny,
+            localTimezoneId: 'America/New_York',
+          ),
+          15,
+        );
+
+        // 5. Future-dated repeat with past shifted member time advances instead of returning past trigger
+        final pastShiftedRepeat = _buildAlarm(
+          id: 'past-shifted-dated-repeat',
+          hour: 23,
+          minute: 45,
+          days: [false, false, false, false, true, false, false], // Fri
+          ringOn: true,
+        )
+          ..isSharedAlarmEnabled = true
+          ..isTimezoneEnabled = true
+          ..timezoneId = 'UTC'
+          ..mainTargetAlarmTime = '00:15'
+          ..mainTargetAlarmDate = '2026-12-11' // Fri
+          ..targetAlarmTime = '23:45'
+          ..targetAlarmDate = '2026-12-10'
+          ..memberOffsetMinutes = 30
+          ..memberOffsetBefore = true;
+        final thu2355Utc = DateTime.utc(2026, 12, 10, 23, 55);
+        final nextAfterPastDated = Utils.getNextOccurrenceDateTime(
+          pastShiftedRepeat,
+          now: thu2355Utc,
+          localTimezoneId: 'UTC',
+        );
+        expect(
+          nextAfterPastDated.millisecondsSinceEpoch,
+          DateTime.utc(2026, 12, 17, 23, 45).millisecondsSinceEpoch,
+        );
+
+        // 6. Saturday 23:30 + 1440m across 23h spring-forward Sunday lands on Monday 00:30
+        final spring1440Member = _buildAlarm(
+          id: 'spring-1440-after',
+          hour: 0,
+          minute: 30,
+          days: [false, false, false, false, false, true, false], // Sat
+        )
+          ..isSharedAlarmEnabled = true
+          ..isTimezoneEnabled = true
+          ..timezoneId = 'America/New_York'
+          ..mainTargetAlarmTime = '23:30'
+          ..targetAlarmTime = '00:30'
+          ..memberOffsetMinutes = 1440
+          ..memberOffsetBefore = false;
+        final mon0015Ny = DateTime.utc(2027, 3, 15, 4, 15); // Mon 00:15 EDT
+        final mon0030Ny = Utils.getNextOccurrenceDateTime(
+          spring1440Member,
+          now: mon0015Ny,
+          localTimezoneId: 'America/New_York',
+        );
+        expect(
+          mon0030Ny.millisecondsSinceEpoch,
+          DateTime.utc(2027, 3, 15, 4, 30).millisecondsSinceEpoch,
+        );
+
+        // 7. Dated local shared alarm uses stored effective alarmDate + member time (not base+offset twice)
+        final datedLocalMember = _buildAlarm(
+          id: 'dated-local-member',
+          hour: 0,
+          minute: 15,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2026-06-09 ',
+          ringOn: true,
+        )
+          ..isSharedAlarmEnabled = true
+          ..mainAlarmTime = '23:45'
+          ..memberOffsetMinutes = 30
+          ..memberOffsetBefore = false;
+        final nextLocalMember = Utils.getNextOccurrenceDateTime(
+          datedLocalMember,
+          now: DateTime(2026, 6, 8, 23, 50),
+          localTimezoneId: 'UTC',
+        );
+        expect(nextLocalMember.year, 2026);
+        expect(nextLocalMember.month, 6);
+        expect(nextLocalMember.day, 9);
+        expect(nextLocalMember.hour, 0);
+        expect(nextLocalMember.minute, 15);
+        expect(
+          Utils.isScheduledTriggerValid(
+            datedLocalMember,
+            scheduledTriggerAtMs:
+                DateTime(2026, 6, 9, 0, 15).millisecondsSinceEpoch,
+          ),
+          isTrue,
+        );
+
+        // 8. getNextOccurrenceDateTime preserves distinct epoch instants under localTimezoneId
+        final first0130Alarm = _buildAlarm(
+          id: 'ny-first-0130',
+          hour: 1,
+          minute: 30,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2026-11-01 ',
+          ringOn: true,
+        )
+          ..isTimezoneEnabled = true
+          ..timezoneId = 'UTC'
+          ..targetAlarmTime = '05:30'
+          ..targetAlarmDate = '2026-11-01';
+        final second0130Alarm = _buildAlarm(
+          id: 'ny-second-0130',
+          hour: 1,
+          minute: 30,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2026-11-01 ',
+          ringOn: true,
+        )
+          ..isTimezoneEnabled = true
+          ..timezoneId = 'UTC'
+          ..targetAlarmTime = '06:30'
+          ..targetAlarmDate = '2026-11-01';
+        final nyMidnight = DateTime.utc(2026, 11, 1, 4, 0);
+        final resolvedFirst = Utils.getNextOccurrenceDateTime(
+          first0130Alarm,
+          now: nyMidnight,
+          localTimezoneId: 'America/New_York',
+        );
+        final resolvedSecond = Utils.getNextOccurrenceDateTime(
+          second0130Alarm,
+          now: nyMidnight,
+          localTimezoneId: 'America/New_York',
+        );
+        expect(resolvedFirst.hour, 1);
+        expect(resolvedSecond.hour, 1);
+        expect(
+          resolvedSecond.millisecondsSinceEpoch -
+              resolvedFirst.millisecondsSinceEpoch,
+          const Duration(hours: 1).inMilliseconds,
         );
       },
     );

@@ -20,6 +20,9 @@ class SmartControlCombinationService : Service() {
     
     private var serviceJob = SupervisorJob()
     private var serviceScope = CoroutineScope(Dispatchers.IO + serviceJob)
+    private val startStateLock = Any()
+    private val activeStartIds = mutableSetOf<Int>()
+    private var latestStartId: Int = 0
     
     private lateinit var logdbHelper: LogDatabaseHelper
     
@@ -45,11 +48,18 @@ class SmartControlCombinationService : Service() {
         
         val notification = createNotification()
         startForeground(NOTIFICATION_ID, notification)
-        
+
+        synchronized(startStateLock) {
+            latestStartId = startId
+            if (intent != null) {
+                activeStartIds.add(startId)
+            }
+        }
+
         if (intent != null) {
             handleSmartControlCombination(intent, startId)
         } else {
-            stopSelf(startId)
+            stopIfIdle()
         }
         
         return START_STICKY
@@ -71,56 +81,60 @@ class SmartControlCombinationService : Service() {
         Log.d("SmartControlCombination", "Location: ${request.isLocationEnabled}, Weather: ${request.isWeatherEnabled}, Activity: ${request.isActivityEnabled}")
         
         serviceScope.launch {
-            val locationDeferred = if (request.isLocationEnabled) {
-                CompletableDeferred<Boolean>().also { deferred ->
-                    launch { deferred.complete(checkLocationCondition(intent)) }
+            try {
+                val locationDeferred = if (request.isLocationEnabled) {
+                    CompletableDeferred<Boolean>().also { deferred ->
+                        launch { deferred.complete(checkLocationCondition(intent)) }
+                    }
+                } else {
+                    null
                 }
-            } else {
-                null
-            }
-            val weatherDeferred = if (request.isWeatherEnabled) {
-                CompletableDeferred<Boolean>().also { deferred ->
-                    launch { deferred.complete(checkWeatherCondition(intent)) }
+                val weatherDeferred = if (request.isWeatherEnabled) {
+                    CompletableDeferred<Boolean>().also { deferred ->
+                        launch { deferred.complete(checkWeatherCondition(intent)) }
+                    }
+                } else {
+                    null
                 }
-            } else {
-                null
-            }
-            val activityDeferred = if (request.isActivityEnabled) {
-                CompletableDeferred<Boolean>().also { deferred ->
-                    launch { deferred.complete(checkActivityCondition(intent)) }
+                val activityDeferred = if (request.isActivityEnabled) {
+                    CompletableDeferred<Boolean>().also { deferred ->
+                        launch { deferred.complete(checkActivityCondition(intent)) }
+                    }
+                } else {
+                    null
                 }
-            } else {
-                null
-            }
 
-            withTimeoutOrNull(30000) {
-                locationDeferred?.await()
-                weatherDeferred?.await()
-                activityDeferred?.await()
-            }
+                withTimeoutOrNull(30000) {
+                    locationDeferred?.await()
+                    weatherDeferred?.await()
+                    activityDeferred?.await()
+                }
 
-            val results = mutableListOf<Boolean>()
-            var expectedResultCount = 0
-            if (locationDeferred != null) {
-                expectedResultCount++
-                if (locationDeferred.isCompleted) {
-                    results.add(locationDeferred.await())
+                val results = mutableListOf<Boolean>()
+                var expectedResultCount = 0
+                if (locationDeferred != null) {
+                    expectedResultCount++
+                    if (locationDeferred.isCompleted) {
+                        results.add(locationDeferred.await())
+                    }
                 }
-            }
-            if (weatherDeferred != null) {
-                expectedResultCount++
-                if (weatherDeferred.isCompleted) {
-                    results.add(weatherDeferred.await())
+                if (weatherDeferred != null) {
+                    expectedResultCount++
+                    if (weatherDeferred.isCompleted) {
+                        results.add(weatherDeferred.await())
+                    }
                 }
-            }
-            if (activityDeferred != null) {
-                expectedResultCount++
-                if (activityDeferred.isCompleted) {
-                    results.add(activityDeferred.await())
+                if (activityDeferred != null) {
+                    expectedResultCount++
+                    if (activityDeferred.isCompleted) {
+                        results.add(activityDeferred.await())
+                    }
                 }
-            }
 
-            evaluateCombinationResult(request, results, expectedResultCount)
+                evaluateCombinationResult(request, results, expectedResultCount)
+            } finally {
+                finishStartRequest(request.startId)
+            }
         }
     }
     
@@ -221,7 +235,25 @@ class SmartControlCombinationService : Service() {
         } else {
             Log.d("SmartControlCombination", "Timed out or missing smart control results for ${request.alarmID}")
         }
-        stopSelf(request.startId)
+    }
+
+    private fun finishStartRequest(startId: Int) {
+        val stopId = synchronized(startStateLock) {
+            activeStartIds.remove(startId)
+            if (activeStartIds.isEmpty()) latestStartId else null
+        }
+        if (stopId != null) {
+            stopSelf(stopId)
+        }
+    }
+
+    private fun stopIfIdle() {
+        val stopId = synchronized(startStateLock) {
+            if (activeStartIds.isEmpty()) latestStartId else null
+        }
+        if (stopId != null) {
+            stopSelf(stopId)
+        }
     }
 
     private fun ringAlarm(request: SmartControlRequest) {

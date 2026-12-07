@@ -950,11 +950,12 @@ class TimezoneUtils {
   }) {
     _ensureInitialized();
     final currentNow = now ?? DateTime.now();
+    final treatNowAsEpoch = now == null || now is tz.TZDateTime || now.isUtc;
     DateTime targetTodayOnly;
     tz.TZDateTime targetNowMinute;
     try {
       final targetLocation = tz.getLocation(targetTimezoneId);
-      if (localTimezoneId.isNotEmpty) {
+      if (!treatNowAsEpoch && localTimezoneId.isNotEmpty) {
         final localLocation = tz.getLocation(localTimezoneId);
         final localNow = tz.TZDateTime(
           localLocation,
@@ -966,9 +967,16 @@ class TimezoneUtils {
         );
         targetNowMinute = tz.TZDateTime.from(localNow, targetLocation);
       } else {
-        targetNowMinute = tz.TZDateTime.fromMillisecondsSinceEpoch(
+        final rawTargetNow = tz.TZDateTime.fromMillisecondsSinceEpoch(
           targetLocation,
           currentNow.millisecondsSinceEpoch,
+        );
+        final truncatedMs = rawTargetNow.millisecondsSinceEpoch -
+            (rawTargetNow.second * 1000) -
+            rawTargetNow.millisecond;
+        targetNowMinute = tz.TZDateTime.fromMillisecondsSinceEpoch(
+          targetLocation,
+          truncatedMs,
         );
       }
       targetTodayOnly = DateTime(

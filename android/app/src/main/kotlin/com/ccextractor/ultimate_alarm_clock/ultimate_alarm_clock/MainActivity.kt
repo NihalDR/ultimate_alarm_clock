@@ -283,6 +283,16 @@ class MainActivity : FlutterActivity() {
                 }
 
                 // Store alarm data for persistence across reboots
+                val nowMillis = System.currentTimeMillis()
+                val explicitTriggerAtMs =
+                    call.argument<Number>("scheduledTriggerAtMs")?.toLong()?.takeIf { it > 0L }
+                val triggerAtMillis = explicitTriggerAtMs ?: (nowMillis + intervalToAlarm)
+                val fireAtMillis =
+                    if (explicitTriggerAtMs != null && explicitTriggerAtMs > nowMillis) {
+                        explicitTriggerAtMs
+                    } else {
+                        nowMillis + intervalToAlarm
+                    }
                 val sharedPreferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
                 val editor = sharedPreferences.edit()
                 
@@ -290,8 +300,7 @@ class MainActivity : FlutterActivity() {
                     editor.putBoolean("flutter.has_active_shared_alarm", true)
                     editor.putString("flutter.shared_alarm_id", alarmID)
                     
-                    // Calculate and store alarm time and exact trigger timestamp
-                    val triggerAtMillis = System.currentTimeMillis() + intervalToAlarm
+                    // Store alarm time and the exact occurrence timestamp shared with the live intent
                     val calendar = Calendar.getInstance()
                     calendar.timeInMillis = triggerAtMillis
                     val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -318,6 +327,15 @@ class MainActivity : FlutterActivity() {
                     }
                     call.argument<String>("targetAlarmDate")?.let {
                         editor.putString(AlarmUtils.PREF_SHARED_ALARM_TARGET_DATE, it)
+                    }
+                    call.argument<String>("mainAlarmTime")?.let {
+                        editor.putString(AlarmUtils.PREF_SHARED_ALARM_MAIN_TIME, it)
+                    }
+                    call.argument<Int>("memberOffsetMinutes")?.let {
+                        editor.putInt(AlarmUtils.PREF_SHARED_ALARM_OFFSET_MINUTES, it)
+                    }
+                    call.argument<Boolean>("memberOffsetBefore")?.let {
+                        editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_OFFSET_BEFORE, it)
                     }
                     
                     // Store alarm configuration
@@ -353,11 +371,13 @@ class MainActivity : FlutterActivity() {
                     weatherConditionType,
                     isSharedAlarm,
                     alarmID,
-                    smartControlCombinationType
+                    smartControlCombinationType,
+                    scheduledTriggerAtMsOverride = triggerAtMillis,
+                    fireAtMillisOverride = fireAtMillis
                 )
 
                 // Update tracking variables to prevent unnecessary cancellations
-                lastScheduledAlarmTime = System.currentTimeMillis() + intervalToAlarm
+                lastScheduledAlarmTime = triggerAtMillis
                 lastScheduledAlarmType = if (isSharedAlarm) "shared" else "local"
 
                 result.success("Alarm scheduled")
@@ -438,10 +458,14 @@ class MainActivity : FlutterActivity() {
                 editor.putBoolean("flutter.has_active_shared_alarm", true)
                 editor.putString("flutter.shared_alarm_time", alarmTime)
                 editor.putString("flutter.shared_alarm_id", alarmID)
-                if (intervalToAlarm > 0L) {
+                val explicitTriggerAtMs =
+                    call.argument<Number>("scheduledTriggerAtMs")?.toLong()?.takeIf { it > 0L }
+                val cachedTriggerAtMs =
+                    explicitTriggerAtMs ?: if (intervalToAlarm > 0L) System.currentTimeMillis() + intervalToAlarm else -1L
+                if (cachedTriggerAtMs > 0L) {
                     editor.putLong(
                         AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS,
-                        System.currentTimeMillis() + intervalToAlarm
+                        cachedTriggerAtMs
                     )
                 } else {
                     editor.remove(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS)
@@ -466,6 +490,15 @@ class MainActivity : FlutterActivity() {
                 }
                 call.argument<String>("targetAlarmDate")?.let {
                     editor.putString(AlarmUtils.PREF_SHARED_ALARM_TARGET_DATE, it)
+                }
+                call.argument<String>("mainAlarmTime")?.let {
+                    editor.putString(AlarmUtils.PREF_SHARED_ALARM_MAIN_TIME, it)
+                }
+                call.argument<Int>("memberOffsetMinutes")?.let {
+                    editor.putInt(AlarmUtils.PREF_SHARED_ALARM_OFFSET_MINUTES, it)
+                }
+                call.argument<Boolean>("memberOffsetBefore")?.let {
+                    editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_OFFSET_BEFORE, it)
                 }
                 editor.putInt("flutter.shared_alarm_activity", if (isActivityEnabled) 1 else 0)
                 editor.putInt("flutter.shared_alarm_location", if (isLocationEnabled) 1 else 0)
@@ -735,6 +768,7 @@ class MainActivity : FlutterActivity() {
             if (alarmID.isNotEmpty()) {
                 putExtra("alarmID", alarmID)
             }
+            putExtra("scheduledTriggerAtMs", triggerAtMillis)
         }
         
         val requestCode = if (isShared) REQUEST_CODE_SHARED_ALARM else REQUEST_CODE_LOCAL_ALARM

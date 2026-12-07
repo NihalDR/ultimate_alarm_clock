@@ -159,6 +159,7 @@ class FirebaseMessagingService : FirebaseMessagingService() {
             Log.d("FCM", "🔧 Rescheduling with config - activity: $isActivityEnabled, location: $isLocationEnabled, weather: $isWeatherEnabled")
             
             
+            val triggerAtMillis = System.currentTimeMillis() + newIntervalToAlarm
             AlarmUtils.scheduleAlarm(
                 this,
                 newIntervalToAlarm,
@@ -170,7 +171,9 @@ class FirebaseMessagingService : FirebaseMessagingService() {
                 weatherTypes,
                 weatherConditionType,
                 true, // isShared = true
-                alarmId
+                alarmId,
+                scheduledTriggerAtMsOverride = triggerAtMillis,
+                fireAtMillisOverride = triggerAtMillis
             )
             
             
@@ -179,7 +182,7 @@ class FirebaseMessagingService : FirebaseMessagingService() {
             if (newIntervalToAlarm > 0L) {
                 editor.putLong(
                     AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS,
-                    System.currentTimeMillis() + newIntervalToAlarm
+                    triggerAtMillis
                 )
             } else {
                 editor.remove(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS)

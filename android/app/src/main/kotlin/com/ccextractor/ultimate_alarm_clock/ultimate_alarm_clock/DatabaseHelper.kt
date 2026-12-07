@@ -22,10 +22,8 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                 addColumnIfMissing(db, "sunriseIntensity REAL NOT NULL DEFAULT 1.0")
                 addColumnIfMissing(db, "sunriseColorScheme INTEGER NOT NULL DEFAULT 0")
             }
-            if (oldVersion < 5) {
-                addColumnIfMissing(db, "smartControlCombinationType INTEGER NOT NULL DEFAULT 0")
-            }
             if (oldVersion < 6) {
+                addColumnIfMissing(db, "smartControlCombinationType INTEGER NOT NULL DEFAULT 0")
                 addColumnIfMissing(db, "timezoneId TEXT NOT NULL DEFAULT ''")
                 addColumnIfMissing(db, "isTimezoneEnabled INTEGER NOT NULL DEFAULT 0")
                 addColumnIfMissing(db, "targetTimezoneOffset INTEGER NOT NULL DEFAULT 0")

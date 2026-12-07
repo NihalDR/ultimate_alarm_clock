@@ -587,7 +587,11 @@ class HomeController extends GetxController {
                 clearAlarmTracking(updatedAlarm.firestoreId ?? '', true);
                 
 
-                updateSharedAlarmCache(updatedAlarm, intervalToAlarm);
+                updateSharedAlarmCache(
+                  updatedAlarm,
+                  intervalToAlarm,
+                  scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
+                );
                 
                 debugPrint('✅ Automatically updated shared alarm to new time: ${updatedAlarm.alarmTime}');
                 
@@ -659,6 +663,7 @@ class HomeController extends GetxController {
       
       
       AlarmModel? latestSharedAlarm;
+      DateTime? latestOccurrence;
       int shortestInterval = -1;
       final now = DateTime.now();
       
@@ -690,6 +695,7 @@ class HomeController extends GetxController {
       
           if (intervalToAlarm > 0 && (shortestInterval == -1 || intervalToAlarm < shortestInterval)) {
             latestSharedAlarm = alarm;
+            latestOccurrence = nextOccurrence;
             shortestInterval = intervalToAlarm;
             debugPrint('✅ This is now the closest alarm to ring');
           }
@@ -702,7 +708,11 @@ class HomeController extends GetxController {
         debugPrint('🎯 Selected shared alarm: ${latestSharedAlarm.alarmTime} (ID: ${latestSharedAlarm.firestoreId})');
         
       
-        await updateSharedAlarmCache(latestSharedAlarm, shortestInterval);
+        await updateSharedAlarmCache(
+          latestSharedAlarm,
+          shortestInterval,
+          scheduledTriggerAtMs: latestOccurrence?.millisecondsSinceEpoch,
+        );
         debugPrint('✅ Updated shared alarm cache with latest data: ${latestSharedAlarm.alarmTime}');
         
       
@@ -721,12 +731,33 @@ class HomeController extends GetxController {
   
   static Map<String, dynamic> buildSharedCacheArguments(
     AlarmModel sharedAlarm,
-    int intervalToAlarm,
-  ) {
+    int intervalToAlarm, {
+    int? scheduledTriggerAtMs,
+  }) {
+    final hasRepeatDays = sharedAlarm.days.any((day) => day);
+    final useRepeatingOffset =
+        hasRepeatDays && sharedAlarm.memberOffsetMinutes > 0;
+    final effectiveTargetTime = useRepeatingOffset &&
+            sharedAlarm.mainTargetAlarmTime != null &&
+            sharedAlarm.mainTargetAlarmTime!.isNotEmpty
+        ? sharedAlarm.mainTargetAlarmTime!
+        : (sharedAlarm.targetAlarmTime ?? '');
+    final effectiveTargetDate = useRepeatingOffset &&
+            sharedAlarm.mainTargetAlarmDate != null &&
+            sharedAlarm.mainTargetAlarmDate!.isNotEmpty
+        ? sharedAlarm.mainTargetAlarmDate!
+        : (sharedAlarm.targetAlarmDate ?? '');
+    final effectiveMainTime = useRepeatingOffset &&
+            sharedAlarm.mainAlarmTime != null &&
+            sharedAlarm.mainAlarmTime!.isNotEmpty
+        ? sharedAlarm.mainAlarmTime!
+        : '';
     return {
       'alarmTime': sharedAlarm.alarmTime,
       'alarmID': sharedAlarm.firestoreId ?? '',
       'intervalToAlarm': intervalToAlarm,
+      if (scheduledTriggerAtMs != null && scheduledTriggerAtMs > 0)
+        'scheduledTriggerAtMs': scheduledTriggerAtMs,
       'isActivityEnabled': sharedAlarm.isActivityEnabled,
       'isLocationEnabled': sharedAlarm.isLocationEnabled,
       'location': sharedAlarm.location,
@@ -739,8 +770,12 @@ class HomeController extends GetxController {
       'ringOn': sharedAlarm.ringOn,
       'isTimezoneEnabled': sharedAlarm.isTimezoneEnabled,
       'timezoneId': sharedAlarm.timezoneId,
-      'targetAlarmTime': sharedAlarm.targetAlarmTime ?? '',
-      'targetAlarmDate': sharedAlarm.targetAlarmDate ?? '',
+      'targetAlarmTime': effectiveTargetTime,
+      'targetAlarmDate': effectiveTargetDate,
+      'mainAlarmTime': effectiveMainTime,
+      'memberOffsetMinutes':
+          useRepeatingOffset ? sharedAlarm.memberOffsetMinutes : 0,
+      'memberOffsetBefore': sharedAlarm.memberOffsetBefore,
     };
   }
 
@@ -748,8 +783,27 @@ class HomeController extends GetxController {
     AlarmModel alarm,
     int intervalToAlarm, {
     required bool isShared,
+    int? scheduledTriggerAtMs,
   }) {
     final alarmId = isShared ? (alarm.firestoreId ?? '') : alarm.alarmID;
+    final hasRepeatDays = alarm.days.any((day) => day);
+    final useRepeatingOffset =
+        isShared && hasRepeatDays && alarm.memberOffsetMinutes > 0;
+    final effectiveTargetTime = useRepeatingOffset &&
+            alarm.mainTargetAlarmTime != null &&
+            alarm.mainTargetAlarmTime!.isNotEmpty
+        ? alarm.mainTargetAlarmTime!
+        : (alarm.targetAlarmTime ?? '');
+    final effectiveTargetDate = useRepeatingOffset &&
+            alarm.mainTargetAlarmDate != null &&
+            alarm.mainTargetAlarmDate!.isNotEmpty
+        ? alarm.mainTargetAlarmDate!
+        : (alarm.targetAlarmDate ?? '');
+    final effectiveMainTime = useRepeatingOffset &&
+            alarm.mainAlarmTime != null &&
+            alarm.mainAlarmTime!.isNotEmpty
+        ? alarm.mainAlarmTime!
+        : '';
     return {
       'isSharedAlarm': isShared,
       'isActivityEnabled': alarm.isActivityEnabled,
@@ -758,6 +812,8 @@ class HomeController extends GetxController {
       'isWeatherEnabled': alarm.isWeatherEnabled,
       'weatherConditionType': alarm.weatherConditionType,
       'intervalToAlarm': intervalToAlarm,
+      if (scheduledTriggerAtMs != null && scheduledTriggerAtMs > 0)
+        'scheduledTriggerAtMs': scheduledTriggerAtMs,
       'location': alarm.location,
       'weatherTypes': jsonEncode(alarm.weatherTypes),
       'alarmID': alarmId,
@@ -768,17 +824,29 @@ class HomeController extends GetxController {
         'ringOn': alarm.ringOn,
         'isTimezoneEnabled': alarm.isTimezoneEnabled,
         'timezoneId': alarm.timezoneId,
-        'targetAlarmTime': alarm.targetAlarmTime ?? '',
-        'targetAlarmDate': alarm.targetAlarmDate ?? '',
+        'targetAlarmTime': effectiveTargetTime,
+        'targetAlarmDate': effectiveTargetDate,
+        'mainAlarmTime': effectiveMainTime,
+        'memberOffsetMinutes':
+            useRepeatingOffset ? alarm.memberOffsetMinutes : 0,
+        'memberOffsetBefore': alarm.memberOffsetBefore,
       },
     };
   }
 
-  Future<void> updateSharedAlarmCache(AlarmModel sharedAlarm, int intervalToAlarm) async {
+  Future<void> updateSharedAlarmCache(
+    AlarmModel sharedAlarm,
+    int intervalToAlarm, {
+    int? scheduledTriggerAtMs,
+  }) async {
     try {
       await alarmChannel.invokeMethod(
         'updateSharedAlarmCache',
-        buildSharedCacheArguments(sharedAlarm, intervalToAlarm),
+        buildSharedCacheArguments(
+          sharedAlarm,
+          intervalToAlarm,
+          scheduledTriggerAtMs: scheduledTriggerAtMs,
+        ),
       );
       debugPrint('✅ Updated native SharedPreferences cache for shared alarm');
     } catch (e) {
@@ -957,6 +1025,45 @@ class HomeController extends GetxController {
     return targetId.isNotEmpty ? targetId : null;
   }
 
+  /// Repairs a half-committed local disable (Isar disabled, SQLite still enabled)
+  /// before allowing a replayed background ignore event to be acknowledged.
+  static Future<bool> reconcilePendingLocalDisableReplay({
+    required String alarmId,
+    required int? scheduledTriggerAtMs,
+    required Future<bool> Function(String alarmId) hasEnabledSqliteRow,
+    required Future<AlarmModel?> Function(String alarmId) findLocalAlarm,
+    required Future<({bool isarCommitted, bool persisted, bool conflicted})>
+        Function(AlarmModel expectedSnapshot)
+            retryRepairSqlite,
+    required void Function(AlarmModel expectedSnapshot) scheduleSqliteRetry,
+  }) async {
+    final sqliteStillEnabled = await hasEnabledSqliteRow(alarmId);
+    if (!sqliteStillEnabled) {
+      return true;
+    }
+    final isarAlarm = await findLocalAlarm(alarmId);
+    if (isarAlarm == null ||
+        isarAlarm.isSharedAlarmEnabled ||
+        isarAlarm.isEnabled) {
+      return true;
+    }
+    if (scheduledTriggerAtMs == null ||
+        scheduledTriggerAtMs <= 0 ||
+        !Utils.isScheduledTriggerValid(
+          isarAlarm,
+          scheduledTriggerAtMs: scheduledTriggerAtMs,
+          requireEnabled: false,
+        )) {
+      return true;
+    }
+    final retryOutcome = await retryRepairSqlite(isarAlarm);
+    if (retryOutcome.persisted || retryOutcome.conflicted) {
+      return true;
+    }
+    scheduleSqliteRetry(isarAlarm);
+    return false;
+  }
+
   /// Processes one native background ignore event if it still matches the
   /// intended occurrence, retaining queued events across transient failures.
   Future<bool> handleNativeIgnoredAlarm({
@@ -1002,6 +1109,40 @@ class HomeController extends GetxController {
         scheduledTriggerAtMs: scheduledTriggerAtMs,
       );
       if (!decision.shouldDismiss) {
+        if (decision.shouldAcknowledge && !isSharedAlarm) {
+          try {
+            final shouldAcknowledge =
+                await reconcilePendingLocalDisableReplay(
+              alarmId: alarmId,
+              scheduledTriggerAtMs: scheduledTriggerAtMs,
+              hasEnabledSqliteRow: IsarDb.hasEnabledSqliteAlarm,
+              findLocalAlarm: IsarDb.findLocalAlarmById,
+              retryRepairSqlite: (expectedSnapshot) =>
+                  IsarDb.retryDisableLocalAlarm(
+                expectedSnapshot,
+                repairSqliteOnly: true,
+              ),
+              scheduleSqliteRetry: (expectedSnapshot) =>
+                  _scheduleLocalDisableRetry(
+                expectedSnapshot,
+                repairSqliteOnly: true,
+                onSettled: () => _acknowledgePendingIgnoredAlarm(
+                  alarmId,
+                  isSharedAlarm,
+                  triggerMs,
+                ),
+              ),
+            );
+            if (!shouldAcknowledge) {
+              return false;
+            }
+          } catch (e) {
+            debugPrint(
+              'Retaining native ignored event for $alarmId due to SQLite repair check error: $e',
+            );
+            return false;
+          }
+        }
         if (decision.shouldAcknowledge) {
           await _acknowledgePendingIgnoredAlarm(
             alarmId,
@@ -1391,6 +1532,7 @@ class HomeController extends GetxController {
           alarm,
           intervalToAlarm,
           isShared: isShared,
+          scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
         ),
       );
       

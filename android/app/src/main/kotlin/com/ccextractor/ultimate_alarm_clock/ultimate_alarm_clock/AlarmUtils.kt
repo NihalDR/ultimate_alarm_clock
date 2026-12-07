@@ -36,6 +36,7 @@ object AlarmUtils {
     const val PREF_SHARED_ALARM_TARGET_DATE = "flutter.shared_alarm_target_date"
     const val PREF_PENDING_IGNORED_ALARMS = "flutter.pending_ignored_alarms"
     const val LATE_TRIGGER_GRACE_WINDOW_MS = 60L * 60_000L
+    private val pendingIgnoredLock = Any()
 
     fun resolveExactTimeZone(timezoneId: String): TimeZone? {
         val trimmed = timezoneId.trim()
@@ -539,36 +540,38 @@ object AlarmUtils {
     ) {
         if (alarmID.isEmpty()) return
         try {
-            val sharedPreferences =
-                context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-            val existingRaw = sharedPreferences.getString(PREF_PENDING_IGNORED_ALARMS, "[]") ?: "[]"
-            val array = try {
-                JSONArray(existingRaw)
-            } catch (_: Exception) {
-                JSONArray()
-            }
-            var alreadyQueued = false
-            for (i in 0 until array.length()) {
-                val obj = array.optJSONObject(i) ?: continue
-                if (obj.optString("alarmID") == alarmID &&
-                    obj.optBoolean("isSharedAlarm") == isSharedAlarm &&
-                    obj.optLong("scheduledTriggerAtMs", -1L) == scheduledTriggerAtMs
-                ) {
-                    alreadyQueued = true
-                    break
+            synchronized(pendingIgnoredLock) {
+                val sharedPreferences =
+                    context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                val existingRaw = sharedPreferences.getString(PREF_PENDING_IGNORED_ALARMS, "[]") ?: "[]"
+                val array = try {
+                    JSONArray(existingRaw)
+                } catch (_: Exception) {
+                    JSONArray()
                 }
-            }
-            if (!alreadyQueued) {
-                val entry = JSONObject().apply {
-                    put("alarmID", alarmID)
-                    put("isSharedAlarm", isSharedAlarm)
-                    put("scheduledTriggerAtMs", scheduledTriggerAtMs)
-                    put("ignoredAtMs", System.currentTimeMillis())
+                var alreadyQueued = false
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    if (obj.optString("alarmID") == alarmID &&
+                        obj.optBoolean("isSharedAlarm") == isSharedAlarm &&
+                        obj.optLong("scheduledTriggerAtMs", -1L) == scheduledTriggerAtMs
+                    ) {
+                        alreadyQueued = true
+                        break
+                    }
                 }
-                array.put(entry)
-                sharedPreferences.edit()
-                    .putString(PREF_PENDING_IGNORED_ALARMS, array.toString())
-                    .apply()
+                if (!alreadyQueued) {
+                    val entry = JSONObject().apply {
+                        put("alarmID", alarmID)
+                        put("isSharedAlarm", isSharedAlarm)
+                        put("scheduledTriggerAtMs", scheduledTriggerAtMs)
+                        put("ignoredAtMs", System.currentTimeMillis())
+                    }
+                    array.put(entry)
+                    sharedPreferences.edit()
+                        .putString(PREF_PENDING_IGNORED_ALARMS, array.toString())
+                        .commit()
+                }
             }
             MainActivity.notifyAlarmIgnoredInBackground(
                 alarmID = alarmID,
@@ -581,9 +584,11 @@ object AlarmUtils {
     }
 
     fun getPendingIgnoredAlarms(context: Context): List<Map<String, Any>> {
-        val sharedPreferences =
-            context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        val raw = sharedPreferences.getString(PREF_PENDING_IGNORED_ALARMS, null) ?: return emptyList()
+        val raw = synchronized(pendingIgnoredLock) {
+            val sharedPreferences =
+                context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            sharedPreferences.getString(PREF_PENDING_IGNORED_ALARMS, null)
+        } ?: return emptyList()
         val result = mutableListOf<Map<String, Any>>()
         try {
             val array = JSONArray(raw)
@@ -609,34 +614,36 @@ object AlarmUtils {
         isSharedAlarm: Boolean,
         scheduledTriggerAtMs: Long
     ): Boolean {
-        val sharedPreferences =
-            context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        val raw = sharedPreferences.getString(PREF_PENDING_IGNORED_ALARMS, null) ?: return false
         return try {
-            val array = JSONArray(raw)
-            val kept = JSONArray()
-            var removed = false
-            for (i in 0 until array.length()) {
-                val obj = array.optJSONObject(i) ?: continue
-                val matches = obj.optString("alarmID", "") == alarmID &&
-                    obj.optBoolean("isSharedAlarm", false) == isSharedAlarm &&
-                    obj.optLong("scheduledTriggerAtMs", -1L) == scheduledTriggerAtMs
-                if (matches && !removed) {
-                    removed = true
-                    continue
+            synchronized(pendingIgnoredLock) {
+                val sharedPreferences =
+                    context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                val raw = sharedPreferences.getString(PREF_PENDING_IGNORED_ALARMS, null) ?: return false
+                val array = JSONArray(raw)
+                val kept = JSONArray()
+                var removed = false
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val matches = obj.optString("alarmID", "") == alarmID &&
+                        obj.optBoolean("isSharedAlarm", false) == isSharedAlarm &&
+                        obj.optLong("scheduledTriggerAtMs", -1L) == scheduledTriggerAtMs
+                    if (matches && !removed) {
+                        removed = true
+                        continue
+                    }
+                    kept.put(obj)
                 }
-                kept.put(obj)
-            }
-            if (removed) {
-                val editor = sharedPreferences.edit()
-                if (kept.length() == 0) {
-                    editor.remove(PREF_PENDING_IGNORED_ALARMS)
-                } else {
-                    editor.putString(PREF_PENDING_IGNORED_ALARMS, kept.toString())
+                if (removed) {
+                    val editor = sharedPreferences.edit()
+                    if (kept.length() == 0) {
+                        editor.remove(PREF_PENDING_IGNORED_ALARMS)
+                    } else {
+                        editor.putString(PREF_PENDING_IGNORED_ALARMS, kept.toString())
+                    }
+                    editor.commit()
                 }
-                editor.apply()
+                removed
             }
-            removed
         } catch (e: Exception) {
             Log.e("AlarmUtils", "Error acknowledging pending ignored alarm $alarmID: ${e.message}")
             false

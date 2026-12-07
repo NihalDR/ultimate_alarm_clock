@@ -42,6 +42,29 @@ class TimezoneUtils {
     return fallback;
   }
 
+  static TimeOfDay? parseTargetTimeOfDay(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    final parts = trimmed.split(':');
+    if (parts.length != 2) return null;
+    final hour = int.tryParse(parts[0].trim());
+    final minute = int.tryParse(parts[1].trim());
+    if (hour == null ||
+        minute == null ||
+        hour < 0 ||
+        hour >= 24 ||
+        minute < 0 ||
+        minute >= 60) {
+      return null;
+    }
+    return TimeOfDay(hour: hour, minute: minute);
+  }
+
+  static String? normalizeTargetTimeString(String? raw) {
+    final parsed = parseTargetTimeOfDay(raw);
+    if (parsed == null) return null;
+    return '${parsed.hour.toString().padLeft(2, '0')}:${parsed.minute.toString().padLeft(2, '0')}';
+  }
+
   static List<TimezoneData> getCommonTimezones() {
     final commonTimezones = [
       'UTC',
@@ -921,6 +944,8 @@ class TimezoneUtils {
     required bool storedRingOn,
     required String targetTimezoneId,
     required String localTimezoneId,
+    int offsetDuration = 0,
+    bool isOffsetBefore = true,
     DateTime? now,
   }) {
     _ensureInitialized();
@@ -966,8 +991,16 @@ class TimezoneUtils {
         storedTargetTime.hour,
         storedTargetTime.minute,
       );
-      final hasPendingOverride = resolvedTargetDate.isAfter(targetTodayOnly) ||
-          (storedRingOn && !targetScheduledTz.isBefore(targetNowMinute));
+      final effectiveTargetTz = offsetDuration > 0
+          ? (isOffsetBefore
+              ? targetScheduledTz.subtract(Duration(minutes: offsetDuration))
+              : targetScheduledTz.add(Duration(minutes: offsetDuration)))
+          : targetScheduledTz;
+      final hasPendingOverride = storedTargetDate != null &&
+          (resolvedTargetDate.isAfter(targetTodayOnly) ||
+              (storedRingOn &&
+                  (!targetScheduledTz.isBefore(targetNowMinute) ||
+                      !effectiveTargetTz.isBefore(targetNowMinute))));
       return (
         selectedDate: resolvedTargetDate,
         selectedTime: _wallClockDateTime(
@@ -1003,8 +1036,11 @@ class TimezoneUtils {
 
   /// Shifts a persisted target-zone time/date by [offsetDuration] minutes in
   /// [timezoneId] so shared-alarm member offsets preserve target-zone DST rules.
-  static ({String targetAlarmTime, String? targetAlarmDate})
-      shiftTargetWallClock({
+  static ({
+    String targetAlarmTime,
+    String? targetAlarmDate,
+    DateTime? shiftedInstant,
+  }) shiftTargetWallClock({
     required String targetAlarmTime,
     String? targetAlarmDate,
     required String timezoneId,
@@ -1015,23 +1051,19 @@ class TimezoneUtils {
       return (
         targetAlarmTime: targetAlarmTime,
         targetAlarmDate: targetAlarmDate,
+        shiftedInstant: null,
       );
     }
-    final parts = targetAlarmTime.split(':');
-    if (parts.length != 2) {
+    final parsedTime = parseTargetTimeOfDay(targetAlarmTime);
+    if (parsedTime == null) {
       return (
         targetAlarmTime: targetAlarmTime,
         targetAlarmDate: targetAlarmDate,
+        shiftedInstant: null,
       );
     }
-    final hour = int.tryParse(parts[0].trim());
-    final minute = int.tryParse(parts[1].trim());
-    if (hour == null || minute == null) {
-      return (
-        targetAlarmTime: targetAlarmTime,
-        targetAlarmDate: targetAlarmDate,
-      );
-    }
+    final hour = parsedTime.hour;
+    final minute = parsedTime.minute;
     try {
       _ensureInitialized();
       final location = tz.getLocation(timezoneId);
@@ -1068,12 +1100,20 @@ class TimezoneUtils {
       final shiftedDate = hasExplicitDate
           ? '${shifted.year.toString().padLeft(4, '0')}-${shifted.month.toString().padLeft(2, '0')}-${shifted.day.toString().padLeft(2, '0')}'
           : targetAlarmDate;
-      return (targetAlarmTime: shiftedTime, targetAlarmDate: shiftedDate);
+      return (
+        targetAlarmTime: shiftedTime,
+        targetAlarmDate: shiftedDate,
+        shiftedInstant: DateTime.fromMillisecondsSinceEpoch(
+          shifted.millisecondsSinceEpoch,
+          isUtc: true,
+        ),
+      );
     } catch (e) {
       debugPrint('Error shifting target wall clock: $e');
       return (
         targetAlarmTime: targetAlarmTime,
         targetAlarmDate: targetAlarmDate,
+        shiftedInstant: null,
       );
     }
   }

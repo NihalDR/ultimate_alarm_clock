@@ -298,23 +298,27 @@ class AddOrUpdateAlarmController extends GetxController {
             alarmRecord.value.mainAlarmTime!.isNotEmpty)
         ? Utils.stringToTimeOfDay(alarmRecord.value.mainAlarmTime!)
         : null;
+    final parsedTargetTime = TimezoneUtils.parseTargetTimeOfDay(
+      alarmRecord.value.mainTargetAlarmTime ?? alarmRecord.value.targetAlarmTime,
+    );
+    final rawTargetDate =
+        (alarmRecord.value.mainTargetAlarmDate?.trim().isNotEmpty == true
+                ? alarmRecord.value.mainTargetAlarmDate
+                : alarmRecord.value.targetAlarmDate) ??
+            '';
     final hasDirectTarget = alarmRecord.value.isTimezoneEnabled &&
         alarmRecord.value.timezoneId.isNotEmpty &&
-        (alarmRecord.value.targetAlarmTime?.isNotEmpty ?? false);
+        parsedTargetTime != null;
     final restored = hasDirectTarget
         ? TimezoneUtils.restoreEditorScheduleFromTarget(
-            storedTargetTime: Utils.stringToTimeOfDay(
-              alarmRecord.value.mainTargetAlarmTime ??
-                  alarmRecord.value.targetAlarmTime!,
-            ),
-            storedTargetDate: Utils.tryParseAlarmDate(
-              alarmRecord.value.mainTargetAlarmDate ??
-                  alarmRecord.value.targetAlarmDate ??
-                  '',
-            ),
+            storedTargetTime: parsedTargetTime,
+            storedTargetDate: Utils.tryParseAlarmDate(rawTargetDate),
             storedRingOn: alarmRecord.value.ringOn,
             targetTimezoneId: alarmRecord.value.timezoneId,
             localTimezoneId: localTimezoneId,
+            offsetDuration:
+                alarmRecord.value.isSharedAlarmEnabled ? offsetDuration.value : 0,
+            isOffsetBefore: isOffsetBefore.value,
             now: now,
           )
         : TimezoneUtils.restoreEditorScheduleFromLocal(
@@ -597,7 +601,54 @@ class AddOrUpdateAlarmController extends GetxController {
   }
 
   void _refreshTimeToAlarm({DateTime? time, DateTime? date}) {
+    final effectiveSelectedTime = time ?? selectedTime.value;
+    final effectiveSelectedDate = date ?? selectedDate.value;
     final schedule = resolveEffectiveSchedule(time: time, date: date);
+
+    if (isTimezoneEnabled.value && selectedTimezoneId.value.isNotEmpty) {
+      final targetStorage = TimezoneUtils.resolveTargetStorageFields(
+        selectedTime: effectiveSelectedTime,
+        selectedDate: effectiveSelectedDate,
+        isFutureDate: isFutureDate.value,
+        isTimezoneEnabled: true,
+        targetTimezoneId: selectedTimezoneId.value,
+        ringOn: schedule.ringOn,
+      );
+      final previewAlarm = AlarmModel.fromMap({
+        'alarmTime': Utils.timeOfDayToString(
+          TimeOfDay.fromDateTime(schedule.dateTime),
+        ),
+        'alarmID': alarmID.isNotEmpty ? alarmID : 'preview',
+        'ownerId': ownerId.value,
+        'ownerName': ownerName.value,
+        'lastEditedUserId': lastEditedUserId.value,
+        'days': repeatDays.toList(),
+        'minutesSinceMidnight': Utils.timeOfDayToInt(
+          TimeOfDay.fromDateTime(schedule.dateTime),
+        ),
+        'isSharedAlarmEnabled': isSharedAlarmEnabled.value,
+        'alarmDate': schedule.date.toString().substring(0, 11),
+        'ringOn': schedule.ringOn,
+        'timezoneId': selectedTimezoneId.value,
+        'isTimezoneEnabled': true,
+        'targetAlarmTime': targetStorage.targetAlarmTime,
+        'targetAlarmDate': targetStorage.targetAlarmDate,
+      })
+        ..mainTargetAlarmTime = targetStorage.targetAlarmTime
+        ..mainTargetAlarmDate = targetStorage.targetAlarmDate;
+      if (isSharedAlarmEnabled.value &&
+          userModel.value != null &&
+          offsetDuration.value > 0) {
+        previewAlarm
+          ..memberOffsetMinutes = offsetDuration.value
+          ..memberOffsetBefore = isOffsetBefore.value;
+      }
+      timeToAlarm.value = Utils.timeUntilNextOccurrence(
+        previewAlarm,
+        localTimezoneId: deviceTimezoneId.value,
+      );
+      return;
+    }
 
     timeToAlarm.value = Utils.timeUntilAlarm(
       TimeOfDay.fromDateTime(schedule.dateTime),
@@ -1469,14 +1520,19 @@ class AddOrUpdateAlarmController extends GetxController {
       // Set lock only if its not locked
       if (isSharedAlarmEnabled.value == true &&
           alarmRecord.value.mutexLock == false) {
-        alarmRecord.value.mutexLock = true;
-        alarmRecord.value.lastEditedUserId = userModel.value!.id;
-        await FirestoreDb.updateAlarm(
-          userModel.value!.id,
-          alarmRecord.value,
-        );
-        alarmRecord.value.mutexLock = false;
-        mutexLock.value = false;
+        final lockUserId = userModel.value?.id ?? userId.value;
+        try {
+          await FirestoreDb.updateSharedAlarmLock(
+            alarmRecord.value.firestoreId,
+            mutexLock: true,
+            lastEditedUserId: lockUserId,
+          );
+          alarmRecord.value.lastEditedUserId = lockUserId;
+          alarmRecord.value.mutexLock = false;
+          mutexLock.value = false;
+        } catch (e) {
+          debugPrint('Failed acquiring shared alarm mutex lock: $e');
+        }
       }
     } else {
       hours.value = selectedTime.value.hour;

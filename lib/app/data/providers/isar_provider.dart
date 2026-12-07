@@ -150,8 +150,16 @@ class IsarDb {
   ];
 
   static bool hasMissingOptionalAlarmColumnError(Object error) {
-    final message = error.toString();
-    return _optionalSqliteAlarmColumns.any(message.contains);
+    final message = error.toString().toLowerCase();
+    final isMissingColumnDiagnostic =
+        message.contains('no such column') ||
+        message.contains('has no column named');
+    if (!isMissingColumnDiagnostic) {
+      return false;
+    }
+    return _optionalSqliteAlarmColumns.any(
+      (column) => message.contains(column.toLowerCase()),
+    );
   }
 
   static Map<String, dynamic> stripOptionalSqliteAlarmColumns(
@@ -213,13 +221,11 @@ class IsarDb {
         'sunriseColorScheme INTEGER NOT NULL DEFAULT 0',
       );
     }
-    if (oldVersion < 5) {
+    if (oldVersion < 6) {
       await _addColumnIfMissing(
         db,
         'smartControlCombinationType INTEGER NOT NULL DEFAULT 0',
       );
-    }
-    if (oldVersion < 6) {
       await _addColumnIfMissing(
         db,
         "timezoneId TEXT NOT NULL DEFAULT ''",

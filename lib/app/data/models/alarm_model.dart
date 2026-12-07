@@ -78,6 +78,10 @@ class AlarmModel {
   @ignore
   String? mainTargetAlarmDate;
   @ignore
+  int memberOffsetMinutes = 0;
+  @ignore
+  bool memberOffsetBefore = true;
+  @ignore
   List<Map>? offsetDetails;
 
   AlarmModel(
@@ -261,34 +265,36 @@ class AlarmModel {
     targetTimezoneOffset = _asInt(data['targetTimezoneOffset'], 0);
     smartControlCombinationType =
         _asInt(data['smartControlCombinationType'], 0);
-    final rawTargetTime = data['targetAlarmTime']?.toString().trim();
+    final normalizedTargetTime = TimezoneUtils.normalizeTargetTimeString(
+      data['targetAlarmTime']?.toString(),
+    );
     final rawTargetDate = data['targetAlarmDate']?.toString().trim();
-    mainTargetAlarmTime =
-        (rawTargetTime != null && rawTargetTime.isNotEmpty) ? rawTargetTime : null;
+    mainTargetAlarmTime = normalizedTargetTime;
     mainTargetAlarmDate =
         (rawTargetDate != null && rawTargetDate.isNotEmpty) ? rawTargetDate : null;
     targetAlarmTime = mainTargetAlarmTime;
     targetAlarmDate = mainTargetAlarmDate;
-    if (isSharedAlarmEnabled &&
-        user != null &&
-        isTimezoneEnabled &&
-        timezoneId.isNotEmpty &&
-        mainTargetAlarmTime != null &&
-        offsetDetails != null) {
+    if (isSharedAlarmEnabled && user != null && offsetDetails != null) {
       final memberOffset = TimezoneUtils.extractMemberOffset(
         offsetDetails,
         user.id,
       );
       if (memberOffset != null && memberOffset.offsetDuration != 0) {
-        final shifted = TimezoneUtils.shiftTargetWallClock(
-          targetAlarmTime: mainTargetAlarmTime!,
-          targetAlarmDate: mainTargetAlarmDate,
-          timezoneId: timezoneId,
-          offsetDuration: memberOffset.offsetDuration,
-          isOffsetBefore: memberOffset.isOffsetBefore,
-        );
-        targetAlarmTime = shifted.targetAlarmTime;
-        targetAlarmDate = shifted.targetAlarmDate;
+        memberOffsetMinutes = memberOffset.offsetDuration;
+        memberOffsetBefore = memberOffset.isOffsetBefore;
+        if (isTimezoneEnabled &&
+            timezoneId.isNotEmpty &&
+            mainTargetAlarmTime != null) {
+          final shifted = TimezoneUtils.shiftTargetWallClock(
+            targetAlarmTime: mainTargetAlarmTime!,
+            targetAlarmDate: mainTargetAlarmDate,
+            timezoneId: timezoneId,
+            offsetDuration: memberOffset.offsetDuration,
+            isOffsetBefore: memberOffset.isOffsetBefore,
+          );
+          targetAlarmTime = shifted.targetAlarmTime;
+          targetAlarmDate = shifted.targetAlarmDate;
+        }
       }
     }
   }
@@ -355,7 +361,9 @@ class AlarmModel {
       isTimezoneEnabled: map['isTimezoneEnabled'] == 1,
       targetTimezoneOffset: map['targetTimezoneOffset'] ?? 0,
       smartControlCombinationType: map['smartControlCombinationType'] ?? 0,
-      targetAlarmTime: map['targetAlarmTime']?.toString(),
+      targetAlarmTime: TimezoneUtils.normalizeTargetTimeString(
+        map['targetAlarmTime']?.toString(),
+      ),
       targetAlarmDate: map['targetAlarmDate']?.toString(),
     );
   }
@@ -502,10 +510,11 @@ class AlarmModel {
     targetTimezoneOffset = _asInt(data['targetTimezoneOffset'], 0);
     smartControlCombinationType =
         _asInt(data['smartControlCombinationType'], 0);
-    final mapTargetTime = data['targetAlarmTime']?.toString().trim();
+    final mapTargetTime = TimezoneUtils.normalizeTargetTimeString(
+      data['targetAlarmTime']?.toString(),
+    );
     final mapTargetDate = data['targetAlarmDate']?.toString().trim();
-    mainTargetAlarmTime =
-        (mapTargetTime != null && mapTargetTime.isNotEmpty) ? mapTargetTime : null;
+    mainTargetAlarmTime = mapTargetTime;
     mainTargetAlarmDate =
         (mapTargetDate != null && mapTargetDate.isNotEmpty) ? mapTargetDate : null;
     targetAlarmTime = mainTargetAlarmTime;

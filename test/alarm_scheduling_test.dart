@@ -2094,6 +2094,25 @@ void main() {
         );
         expect(afterFirestoreConfirm.sqliteCommitted, isTrue);
         expect(reconciled, isTrue);
+
+        // Re-enabling the same schedule before SQLite cleanup aborts without touching matching rows
+        var touchedMatchingRows = false;
+        final reEnabledSameSchedule =
+            await FirestoreDb.reconcileSharedAlarmSqliteDisable(
+          allowScheduleMismatchReconcile: true,
+          confirmRemoteStillHandled: () async => false,
+          updateMatchingRows: () async {
+            touchedMatchingRows = true;
+            return 1;
+          },
+          queryEnabledRows: () async => [
+            {'isEnabled': 1},
+          ],
+          reconcileMismatchedRows: () async => 1,
+        );
+        expect(reEnabledSameSchedule.conflicted, isTrue);
+        expect(reEnabledSameSchedule.sqliteCommitted, isFalse);
+        expect(touchedMatchingRows, isFalse);
       },
     );
 
@@ -2380,15 +2399,36 @@ void main() {
 
         expect(Utils.hasMatchingAlarmSchedule(nov1Early, nov1Late), isFalse);
 
+        final fixedNov1Before = DateTime(2026, 11, 1, 1, 0);
         final earlyInstant = Utils.getNextOccurrenceDateTime(
           nov1Early,
-          now: DateTime(2026, 11, 1, 1, 0),
+          now: fixedNov1Before,
+          localTimezoneId: 'UTC',
         );
         final lateInstant = Utils.getNextOccurrenceDateTime(
           nov1Late,
-          now: DateTime(2026, 11, 1, 1, 0),
+          now: fixedNov1Before,
+          localTimezoneId: 'UTC',
         );
+        expect(earlyInstant, DateTime(2026, 11, 1, 5, 30));
+        expect(lateInstant, DateTime(2026, 11, 1, 6, 30));
         expect(lateInstant.difference(earlyInstant), const Duration(hours: 1));
+        expect(
+          Utils.getMinutesUntilNextOccurrence(
+            nov1Early,
+            now: fixedNov1Before,
+            localTimezoneId: 'America/New_York',
+          ),
+          30,
+        );
+        expect(
+          Utils.getMinutesUntilNextOccurrence(
+            nov1Late,
+            now: fixedNov1Before,
+            localTimezoneId: 'America/New_York',
+          ),
+          90,
+        );
 
         final restoredEarly = TimezoneUtils.restoreEditorScheduleFromTarget(
           storedTargetTime: const TimeOfDay(hour: 5, minute: 30),
@@ -2644,6 +2684,223 @@ void main() {
           scheduledTriggerAtMs: thursdayMs,
         );
         expect(matchingEventDecision.shouldDismiss, isTrue);
+
+        final unstampedDecision = HomeController.evaluateNativeIgnoredEvent(
+          target: thursday0800,
+          scheduledTriggerAtMs: null,
+        );
+        expect(unstampedDecision.shouldDismiss, isFalse);
+        expect(unstampedDecision.shouldAcknowledge, isTrue);
+      },
+    );
+
+    test(
+      'Final review guards: malformed targetAlarmTime rejection, membership/member-offset dismissal preservation, SQLite diagnostic filter, offset repeat mask, repeated target hour offset, equal elapsed ranking, and late tolerance',
+      () {
+        // 1. Malformed targetAlarmTime is rejected rather than crashing restoration
+        final malformed = AlarmModel.fromMap({
+          'alarmID': 'malformed-target',
+          'alarmTime': '08:00',
+          'minutesSinceMidnight': 480,
+          'days': List<bool>.filled(7, false),
+          'isTimezoneEnabled': true,
+          'timezoneId': 'UTC',
+          'targetAlarmTime': 'unknown',
+        });
+        expect(malformed.targetAlarmTime, isNull);
+        expect(malformed.mainTargetAlarmTime, isNull);
+
+        // 2. Adding a shared participant or updating with member offset preserves dismissals
+        final sharedBase = _buildAlarm(
+          id: 'shared-dismiss-keep',
+          firestoreId: 'shared-dismiss-keep',
+          hour: 8,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+        )..isSharedAlarmEnabled = true;
+        final initialRevision = Utils.scheduleRevisionKey(
+          sharedBase,
+          includeMemberOffsets: false,
+        );
+        final afterInviteDoc = {
+          ...AlarmModel.toMap(sharedBase),
+          'sharedUserIds': ['member-b', 'member-c'],
+          'offsetDetails': {
+            'member-b': {
+              'offsetDuration': 30,
+              'isOffsetBefore': false,
+              'offsettedTime': '08:30',
+            },
+            'member-c': {
+              'offsetDuration': 0,
+              'isOffsetBefore': true,
+              'offsettedTime': '08:00',
+            },
+          },
+          'dismissedByUsers': ['member-b'],
+          'dismissalScheduleRevision': initialRevision,
+        };
+        expect(
+          FirestoreDb.isRawDataDismissedByUser(afterInviteDoc, 'member-b'),
+          isTrue,
+        );
+
+        final memberToggled = AlarmModel.fromMap(AlarmModel.toMap(sharedBase))
+          ..alarmTime = '08:30'
+          ..minutesSinceMidnight = 510
+          ..mainAlarmTime = '08:00'
+          ..memberOffsetMinutes = 30
+          ..memberOffsetBefore = false
+          ..isEnabled = false;
+        final togglePayload = FirestoreDb.buildSharedUpdatePayload(
+          liveData: afterInviteDoc,
+          alarmRecord: memberToggled,
+        );
+        expect(togglePayload['alarmTime'], '08:00');
+        expect(togglePayload['minutesSinceMidnight'], 480);
+        expect(togglePayload['dismissedByUsers'], ['member-b']);
+
+        // 3. hasMissingOptionalAlarmColumnError ignores non-column constraint errors
+        expect(
+          IsarDb.hasMissingOptionalAlarmColumnError(
+            StateError('DatabaseException(UNIQUE constraint failed: alarms.alarmID, INSERT ... maxSnoozeCount)'),
+          ),
+          isFalse,
+        );
+        expect(
+          IsarDb.hasMissingOptionalAlarmColumnError(
+            StateError('DatabaseException(no such column: maxSnoozeCount)'),
+          ),
+          isTrue,
+        );
+
+        // 4. restoreEditorScheduleFromTarget preserves pending override for after-offset and rejects missing date
+        final pendingAfterOffset = TimezoneUtils.restoreEditorScheduleFromTarget(
+          storedTargetTime: const TimeOfDay(hour: 8, minute: 0),
+          storedTargetDate: DateTime(2026, 12, 7),
+          storedRingOn: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'UTC',
+          offsetDuration: 60,
+          isOffsetBefore: false,
+          now: DateTime(2026, 12, 7, 8, 15),
+        );
+        expect(pendingAfterOffset.isFutureDate, isTrue);
+
+        final missingTargetDate = TimezoneUtils.restoreEditorScheduleFromTarget(
+          storedTargetTime: const TimeOfDay(hour: 23, minute: 30),
+          storedTargetDate: null,
+          storedRingOn: true,
+          targetTimezoneId: 'Asia/Kolkata',
+          localTimezoneId: 'America/Los_Angeles',
+          now: DateTime(2026, 12, 6, 23, 0),
+        );
+        expect(missingTargetDate.isFutureDate, isFalse);
+
+        // 5. Repeat-day mask applies BEFORE member offset (Friday 00:15 UTC - 30m -> Thursday 23:45 UTC)
+        final friday0015Member = _buildAlarm(
+          id: 'fri-0015-offset',
+          hour: 23,
+          minute: 45,
+          days: [false, false, false, false, true, false, false], // Fri only
+        )
+          ..isSharedAlarmEnabled = true
+          ..isTimezoneEnabled = true
+          ..timezoneId = 'UTC'
+          ..targetAlarmTime = '23:45'
+          ..mainTargetAlarmTime = '00:15'
+          ..memberOffsetMinutes = 30
+          ..memberOffsetBefore = true;
+        final thu2300Utc = DateTime(2026, 12, 10, 23, 0); // Thursday
+        final nextMemberOcc = Utils.getNextOccurrenceDateTime(
+          friday0015Member,
+          now: thu2300Utc,
+          localTimezoneId: 'UTC',
+        );
+        expect(nextMemberOcc, DateTime(2026, 12, 10, 23, 45));
+
+        // 6. Target-zone offset landing in repeated NY hour preserves first 01:45 EDT (30m from 01:15 EDT)
+        final nyFallBackOffset = _buildAlarm(
+          id: 'ny-fallback-offset',
+          hour: 1,
+          minute: 45,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2026-11-01 ',
+          ringOn: true,
+        )
+          ..isSharedAlarmEnabled = true
+          ..isTimezoneEnabled = true
+          ..timezoneId = 'America/New_York'
+          ..targetAlarmTime = '01:45'
+          ..targetAlarmDate = '2026-11-01'
+          ..mainTargetAlarmTime = '00:15'
+          ..mainTargetAlarmDate = '2026-11-01'
+          ..memberOffsetMinutes = 90
+          ..memberOffsetBefore = false;
+        expect(
+          Utils.getMinutesUntilNextOccurrence(
+            nyFallBackOffset,
+            now: DateTime(2026, 11, 1, 5, 15),
+            localTimezoneId: 'UTC',
+          ),
+          30,
+        );
+
+        // 7. Local and target-zone alarms rank by identical elapsed minutes across spring-forward gap
+        final local0305Ny = _buildAlarm(
+          id: 'local-0305-ny',
+          hour: 3,
+          minute: 5,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2027-03-14 ',
+          ringOn: true,
+        );
+        final target0715Utc = _buildAlarm(
+          id: 'target-0715-utc',
+          hour: 3,
+          minute: 15,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2027-03-14 ',
+          ringOn: true,
+        )
+          ..isTimezoneEnabled = true
+          ..timezoneId = 'UTC'
+          ..targetAlarmTime = '07:15'
+          ..targetAlarmDate = '2027-03-14';
+        final nySpringNow = DateTime(2027, 3, 14, 1, 55);
+        expect(
+          Utils.getMinutesUntilNextOccurrence(
+            local0305Ny,
+            now: nySpringNow,
+            localTimezoneId: 'America/New_York',
+          ),
+          10,
+        );
+        expect(
+          Utils.getMinutesUntilNextOccurrence(
+            target0715Utc,
+            now: nySpringNow,
+            localTimezoneId: 'America/New_York',
+          ),
+          20,
+        );
+
+        // 8. Late trigger within tolerance (3 min late) passes isScheduledTriggerValid
+        final thursday0800Check = _buildAlarm(
+          id: 'thu-0800-late',
+          hour: 8,
+          minute: 0,
+          days: [false, false, false, true, false, false, false],
+        );
+        final lateTriggerMs =
+            DateTime(2026, 12, 10, 8, 3).millisecondsSinceEpoch;
+        expect(
+          Utils.isScheduledTriggerValid(
+            thursday0800Check,
+            scheduledTriggerAtMs: lateTriggerMs,
+          ),
+          isTrue,
+        );
       },
     );
   });

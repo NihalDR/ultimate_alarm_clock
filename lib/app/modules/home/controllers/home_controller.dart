@@ -845,12 +845,15 @@ class HomeController extends GetxController {
     if (target.minutesSinceMidnight < 0 || !target.isEnabled) {
       return (shouldDismiss: false, shouldAcknowledge: true);
     }
-    if (scheduledTriggerAtMs != null &&
-        scheduledTriggerAtMs > 0 &&
-        !Utils.isScheduledTriggerValid(
-          target,
-          scheduledTriggerAtMs: scheduledTriggerAtMs,
-        )) {
+    // Unstamped queued events cannot be verified against a specific occurrence,
+    // so drop them rather than risking disabling a later schedule for the same ID.
+    if (scheduledTriggerAtMs == null || scheduledTriggerAtMs <= 0) {
+      return (shouldDismiss: false, shouldAcknowledge: true);
+    }
+    if (!Utils.isScheduledTriggerValid(
+      target,
+      scheduledTriggerAtMs: scheduledTriggerAtMs,
+    )) {
       return (shouldDismiss: false, shouldAcknowledge: true);
     }
     return (shouldDismiss: true, shouldAcknowledge: false);
@@ -1032,7 +1035,10 @@ class HomeController extends GetxController {
     }
   }
 
-  Future<void> processPendingIgnoredAlarms() async {
+  Future<void> processPendingIgnoredAlarms({
+    bool includeLocal = true,
+    bool includeShared = true,
+  }) async {
     try {
       final pending = await alarmChannel.invokeListMethod<dynamic>(
         'getPendingIgnoredAlarms',
@@ -1045,6 +1051,8 @@ class HomeController extends GetxController {
         final item = Map<String, dynamic>.from(rawItem);
         final alarmId = item['alarmID']?.toString() ?? '';
         final isShared = item['isSharedAlarm'] == true;
+        if (isShared && !includeShared) continue;
+        if (!isShared && !includeLocal) continue;
         final scheduledTriggerAtMs =
             (item['scheduledTriggerAtMs'] as num?)?.toInt();
         if (alarmId.isEmpty) continue;
@@ -1168,8 +1176,12 @@ class HomeController extends GetxController {
           refreshTimer = false;
         }
 
-        // Fake object to get latest alarm
-        await processPendingIgnoredAlarms();
+        // Process local native ignores before selecting/arming the local alarm,
+        // and defer shared-ignore Firestore network work until local is armed.
+        await processPendingIgnoredAlarms(
+          includeLocal: true,
+          includeShared: false,
+        );
         AlarmModel alarmRecord = genFakeAlarmModel();
         
         // Get local non-shared alarms from Isar and schedule immediately so
@@ -1184,6 +1196,11 @@ class HomeController extends GetxController {
         } else {
           debugPrint('No valid local alarm to schedule');
         }
+
+        await processPendingIgnoredAlarms(
+          includeLocal: false,
+          includeShared: true,
+        );
 
         // Get next eligible shared alarm from Firestore, excluding ignored and
         // dismissed alarms before candidate selection so they never block later ones

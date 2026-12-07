@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -320,12 +322,23 @@ class SplashScreenController extends GetxController {
         }
       }
     });
-    await homeController.processPendingIgnoredAlarms();
+    // Process fast local ignores, install normal navigation immediately, and
+    // replay shared ignores asynchronously without blocking app startup.
+    await homeController.processPendingIgnoredAlarms(
+      includeLocal: true,
+      includeShared: false,
+    );
     // Necessary when hot restarting
     Future.delayed(const Duration(seconds: 0), () {
       if (shouldNavigate == true) {
         Get.offNamed('/bottom-navigation-bar');
       }
     });
+    unawaited(
+      homeController.processPendingIgnoredAlarms(
+        includeLocal: false,
+        includeShared: true,
+      ),
+    );
   }
 }

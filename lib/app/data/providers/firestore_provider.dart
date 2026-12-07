@@ -190,7 +190,10 @@ class FirestoreDb {
     final storedRevision =
         rawData['dismissalScheduleRevision']?.toString().trim() ?? '';
     if (storedRevision.isNotEmpty) {
-      final docRevision = Utils.scheduleRevisionKey(AlarmModel.fromMap(rawData));
+      final docRevision = Utils.scheduleRevisionKey(
+        AlarmModel.fromMap(rawData),
+        includeMemberOffsets: false,
+      );
       if (storedRevision != docRevision) {
         return false;
       }
@@ -346,6 +349,14 @@ class FirestoreDb {
     required AlarmModel alarmRecord,
   }) {
     final payload = AlarmModel.toMap(alarmRecord);
+    if (alarmRecord.isSharedAlarmEnabled &&
+        alarmRecord.memberOffsetMinutes != 0 &&
+        alarmRecord.mainAlarmTime != null &&
+        alarmRecord.mainAlarmTime!.isNotEmpty) {
+      final mainTime = Utils.stringToTimeOfDay(alarmRecord.mainAlarmTime!);
+      payload['alarmTime'] = alarmRecord.mainAlarmTime!;
+      payload['minutesSinceMidnight'] = Utils.timeOfDayToInt(mainTime);
+    }
     if (liveData == null) {
       return payload;
     }
@@ -357,14 +368,21 @@ class FirestoreDb {
     );
     liveMap.putIfAbsent('alarmID', () => alarmRecord.alarmID);
     final liveAlarm = AlarmModel.fromMap(liveMap);
+    final canonicalTarget = AlarmModel.fromMap(payload);
 
     final scheduleChanged =
-        !Utils.hasMatchingAlarmSchedule(liveAlarm, alarmRecord);
+        Utils.scheduleRevisionKey(liveAlarm, includeMemberOffsets: false) !=
+            Utils.scheduleRevisionKey(
+              canonicalTarget,
+              includeMemberOffsets: false,
+            );
     final reEnabled = !liveAlarm.isEnabled && alarmRecord.isEnabled;
     if (scheduleChanged || reEnabled) {
       payload['dismissedByUsers'] = <String>[];
-      payload['dismissalScheduleRevision'] =
-          Utils.scheduleRevisionKey(alarmRecord);
+      payload['dismissalScheduleRevision'] = Utils.scheduleRevisionKey(
+        canonicalTarget,
+        includeMemberOffsets: false,
+      );
     } else {
       if (liveData.containsKey('dismissedByUsers')) {
         payload['dismissedByUsers'] = liveData['dismissedByUsers'];
@@ -375,6 +393,22 @@ class FirestoreDb {
       }
     }
     return payload;
+  }
+
+  /// Updates only the shared-alarm edit lock fields without touching schedule
+  /// fields or clearing existing per-user dismissals.
+  static Future<void> updateSharedAlarmLock(
+    String? firestoreId, {
+    required bool mutexLock,
+    required String lastEditedUserId,
+  }) async {
+    if (firestoreId == null || firestoreId.isEmpty) {
+      return;
+    }
+    await _firebaseFirestore.collection('sharedAlarms').doc(firestoreId).update({
+      'mutexLock': mutexLock,
+      'lastEditedUserId': lastEditedUserId,
+    });
   }
 
   /// Runs best-effort SQLite mirror synchronization after Firestore has already
@@ -483,6 +517,13 @@ class FirestoreDb {
         Utils.hasMatchingAlarmSchedule(liveAlarm, alarmRecord);
   }
 
+  static String _sharedSerializationKey(AlarmModel alarmRecord) {
+    if (alarmRecord.alarmID.isNotEmpty) {
+      return alarmRecord.alarmID;
+    }
+    return alarmRecord.firestoreId ?? '';
+  }
+
   static void _scheduleSharedMirrorRepair(
     AlarmModel alarmRecord, {
     required int expectedGeneration,
@@ -491,13 +532,13 @@ class FirestoreDb {
     if (remainingAttempts <= 0) {
       return;
     }
+    final lockKey = _sharedSerializationKey(alarmRecord);
     Future.delayed(const Duration(seconds: 5), () async {
       final outcome = await IsarDb.serializedAlarmWrite(
-        alarmRecord.alarmID,
+        lockKey,
         () => executeSharedMirrorRepair(
           expectedGeneration: expectedGeneration,
-          currentGeneration: () =>
-              _sqliteMirrorGenerations[alarmRecord.alarmID] ?? 0,
+          currentGeneration: () => _sqliteMirrorGenerations[lockKey] ?? 0,
           isRemoteMatching: () => _isRemoteSharedAlarmMatching(alarmRecord),
           writeSqlite: () => _writeSharedAlarmToSqlite(alarmRecord),
         ),
@@ -513,23 +554,24 @@ class FirestoreDb {
   }
 
   static Future<void> updateAlarm(String? userId, AlarmModel alarmRecord) async {
-    await _firebaseFirestore.runTransaction((transaction) async {
-      final docRef = _firebaseFirestore
-          .collection('sharedAlarms')
-          .doc(alarmRecord.firestoreId);
-      final snapshot = await transaction.get(docRef);
-      final payload = buildSharedUpdatePayload(
-        liveData: snapshot.data(),
-        alarmRecord: alarmRecord,
-      );
-      transaction.update(docRef, payload);
-    });
-
+    final lockKey = _sharedSerializationKey(alarmRecord);
     int expectedGeneration = 0;
     final sqliteSynced = await IsarDb.serializedAlarmWrite(
-      alarmRecord.alarmID,
+      lockKey,
       () async {
-        expectedGeneration = _bumpMirrorGeneration(alarmRecord.alarmID);
+        await _firebaseFirestore.runTransaction((transaction) async {
+          final docRef = _firebaseFirestore
+              .collection('sharedAlarms')
+              .doc(alarmRecord.firestoreId);
+          final snapshot = await transaction.get(docRef);
+          final payload = buildSharedUpdatePayload(
+            liveData: snapshot.data(),
+            alarmRecord: alarmRecord,
+          );
+          transaction.update(docRef, payload);
+        });
+
+        expectedGeneration = _bumpMirrorGeneration(lockKey);
         return runPostCommitSqliteSync(
           () => _writeSharedAlarmToSqlite(alarmRecord),
         );
@@ -563,15 +605,24 @@ class FirestoreDb {
     return (where: '(${clauses.join(' OR ')})', args: args);
   }
 
-  /// Evaluates shared-alarm SQLite disable state, reconciling divergent mirrors
-  /// only once Firestore confirms the authoritative schedule matches.
+  /// Evaluates shared-alarm SQLite disable state, confirming remote state
+  /// before touching SQLite so a concurrent re-enable of the same schedule
+  /// never gets overwritten by an older cleanup.
   static Future<({bool sqliteCommitted, bool conflicted})>
       reconcileSharedAlarmSqliteDisable({
     required bool allowScheduleMismatchReconcile,
     required Future<int> Function() updateMatchingRows,
     required Future<List<Map<String, Object?>>> Function() queryEnabledRows,
     required Future<int> Function() reconcileMismatchedRows,
+    Future<bool> Function()? confirmRemoteStillHandled,
   }) async {
+    if (confirmRemoteStillHandled != null) {
+      final stillHandled = await confirmRemoteStillHandled();
+      if (!stillHandled) {
+        return (sqliteCommitted: false, conflicted: true);
+      }
+    }
+
     final updatedRows = await updateMatchingRows();
     if (updatedRows > 0) {
       final remainingAfterMatch = await queryEnabledRows();
@@ -594,71 +645,93 @@ class FirestoreDb {
     return (sqliteCommitted: remainingEnabled.isEmpty, conflicted: false);
   }
 
-  static Future<bool> _disableSharedAlarmInSqlite(
+  static Future<bool> _isRemoteSharedAlarmStillHandled(
+    AlarmModel alarmRecord, {
+    required bool perUserDismissOnly,
+    required String? userId,
+  }) async {
+    final docId = alarmRecord.firestoreId;
+    if (docId == null || docId.isEmpty) {
+      return true;
+    }
+    final snapshot =
+        await _firebaseFirestore.collection('sharedAlarms').doc(docId).get();
+    if (!snapshot.exists) {
+      return true;
+    }
+    final rawData = snapshot.data() as Map<String, dynamic>? ?? {};
+    final liveAlarm = AlarmModel.fromMap({
+      ...rawData,
+      'firestoreId': docId,
+      'alarmID': rawData['alarmID'] ?? alarmRecord.alarmID,
+    });
+    return !liveAlarm.isEnabled ||
+        (perUserDismissOnly &&
+            userId != null &&
+            isRawDataDismissedByUser(rawData, userId));
+  }
+
+  static Future<({bool sqliteCommitted, bool conflicted})>
+      _disableSharedAlarmInSqliteLocked(
     AlarmModel alarmRecord, {
     required bool allowScheduleMismatchReconcile,
     bool perUserDismissOnly = false,
     String? userId,
   }) async {
-    return IsarDb.serializedAlarmWrite(alarmRecord.alarmID, () async {
-      _bumpMirrorGeneration(alarmRecord.alarmID);
-      final predicate = _sharedAlarmSqlitePredicate(alarmRecord);
-      if (predicate.where == '1 = 0') {
-        return true;
-      }
-      final sql = await FirestoreDb().getSQLiteDatabase();
-      final result = await reconcileSharedAlarmSqliteDisable(
-        allowScheduleMismatchReconcile: allowScheduleMismatchReconcile,
-        updateMatchingRows: () => sql!.update(
+    _bumpMirrorGeneration(_sharedSerializationKey(alarmRecord));
+    final predicate = _sharedAlarmSqlitePredicate(alarmRecord);
+    if (predicate.where == '1 = 0') {
+      return (sqliteCommitted: true, conflicted: false);
+    }
+    final sql = await FirestoreDb().getSQLiteDatabase();
+    return reconcileSharedAlarmSqliteDisable(
+      allowScheduleMismatchReconcile: allowScheduleMismatchReconcile,
+      confirmRemoteStillHandled: allowScheduleMismatchReconcile
+          ? () => _isRemoteSharedAlarmStillHandled(
+                alarmRecord,
+                perUserDismissOnly: perUserDismissOnly,
+                userId: userId,
+              )
+          : null,
+      updateMatchingRows: () => sql!.update(
+        'alarms',
+        {'isEnabled': 0},
+        where:
+            '${predicate.where} AND isEnabled = 1 AND minutesSinceMidnight = ? AND alarmDate = ? AND ringOn = ? AND isTimezoneEnabled = ? AND timezoneId = ? AND COALESCE(targetAlarmTime, \'\') = ? AND COALESCE(targetAlarmDate, \'\') = ?',
+        whereArgs: [
+          ...predicate.args,
+          alarmRecord.minutesSinceMidnight,
+          alarmRecord.alarmDate,
+          alarmRecord.ringOn ? 1 : 0,
+          alarmRecord.isTimezoneEnabled ? 1 : 0,
+          alarmRecord.timezoneId,
+          alarmRecord.targetAlarmTime ?? '',
+          alarmRecord.targetAlarmDate ?? '',
+        ],
+      ),
+      queryEnabledRows: () => sql!.query(
+        'alarms',
+        columns: ['isEnabled'],
+        where: '${predicate.where} AND isEnabled = 1',
+        whereArgs: predicate.args,
+      ),
+      reconcileMismatchedRows: () async {
+        final stillHandled = await _isRemoteSharedAlarmStillHandled(
+          alarmRecord,
+          perUserDismissOnly: perUserDismissOnly,
+          userId: userId,
+        );
+        if (!stillHandled) {
+          return 0;
+        }
+        return sql!.update(
           'alarms',
           {'isEnabled': 0},
-          where:
-              '${predicate.where} AND isEnabled = 1 AND minutesSinceMidnight = ? AND alarmDate = ? AND ringOn = ?',
-          whereArgs: [
-            ...predicate.args,
-            alarmRecord.minutesSinceMidnight,
-            alarmRecord.alarmDate,
-            alarmRecord.ringOn ? 1 : 0,
-          ],
-        ),
-        queryEnabledRows: () => sql!.query(
-          'alarms',
-          columns: ['isEnabled'],
           where: '${predicate.where} AND isEnabled = 1',
           whereArgs: predicate.args,
-        ),
-        reconcileMismatchedRows: () async {
-          final docId = alarmRecord.firestoreId;
-          if (docId != null && docId.isNotEmpty) {
-            final snapshot = await _firebaseFirestore
-                .collection('sharedAlarms')
-                .doc(docId)
-                .get();
-            if (snapshot.exists) {
-              final rawData = snapshot.data() as Map<String, dynamic>? ?? {};
-              final liveAlarm = AlarmModel.fromMap({
-                ...rawData,
-                'firestoreId': docId,
-              });
-              final stillHandled = !liveAlarm.isEnabled ||
-                  (perUserDismissOnly &&
-                      userId != null &&
-                      isRawDataDismissedByUser(rawData, userId));
-              if (!stillHandled) {
-                return 0;
-              }
-            }
-          }
-          return sql!.update(
-            'alarms',
-            {'isEnabled': 0},
-            where: '${predicate.where} AND isEnabled = 1',
-            whereArgs: predicate.args,
-          );
-        },
-      );
-      return result.sqliteCommitted;
-    });
+        );
+      },
+    );
   }
 
   static Future<
@@ -683,41 +756,58 @@ class FirestoreDb {
       );
     }
 
-    bool firestoreCommitted = repairSqliteOnly;
-    bool sqliteCommitted = repairFirestoreOnly;
-    bool conflicted = false;
+    return IsarDb.serializedAlarmWrite(
+      _sharedSerializationKey(expectedSnapshot),
+      () async {
+        bool firestoreCommitted = repairSqliteOnly;
+        bool sqliteCommitted = repairFirestoreOnly;
+        bool conflicted = false;
 
-    try {
-      if (repairSqliteOnly && !repairFirestoreOnly) {
-        final docId = expectedSnapshot.firestoreId;
-        if (docId == null || docId.isEmpty) {
-          return (
-            firestoreCommitted: false,
-            sqliteCommitted: false,
-            persisted: false,
-            conflicted: false,
-          );
-        }
-        final snapshot =
-            await _firebaseFirestore.collection('sharedAlarms').doc(docId).get();
-        if (snapshot.exists) {
-          final liveAlarm = AlarmModel.fromDocumentSnapshot(
-            documentSnapshot: snapshot,
-            user: user,
-          );
-          final alreadyHandled = !liveAlarm.isEnabled ||
-              (perUserDismissOnly &&
-                  isDocDismissedByUser(snapshot, user!.id));
-          if (!alreadyHandled) {
-            if (!Utils.hasMatchingAlarmSchedule(liveAlarm, expectedSnapshot) ||
-                liveAlarm.label != expectedSnapshot.label) {
+        try {
+          if (repairSqliteOnly && !repairFirestoreOnly) {
+            final docId = expectedSnapshot.firestoreId;
+            if (docId == null || docId.isEmpty) {
               return (
                 firestoreCommitted: false,
                 sqliteCommitted: false,
                 persisted: false,
-                conflicted: true,
+                conflicted: false,
               );
             }
+            final snapshot = await _firebaseFirestore
+                .collection('sharedAlarms')
+                .doc(docId)
+                .get();
+            if (snapshot.exists) {
+              final liveAlarm = AlarmModel.fromDocumentSnapshot(
+                documentSnapshot: snapshot,
+                user: user,
+              );
+              final alreadyHandled = !liveAlarm.isEnabled ||
+                  (perUserDismissOnly &&
+                      isDocDismissedByUser(snapshot, user!.id));
+              if (!alreadyHandled) {
+                if (!Utils.hasMatchingAlarmSchedule(
+                      liveAlarm,
+                      expectedSnapshot,
+                    ) ||
+                    liveAlarm.label != expectedSnapshot.label) {
+                  return (
+                    firestoreCommitted: false,
+                    sqliteCommitted: false,
+                    persisted: false,
+                    conflicted: true,
+                  );
+                }
+                firestoreCommitted = await _commitSharedDocMutation(
+                  user,
+                  expectedSnapshot,
+                  perUserDismissOnly: perUserDismissOnly,
+                );
+                conflicted = !firestoreCommitted;
+              }
+            }
+          } else if (!repairSqliteOnly) {
             firestoreCommitted = await _commitSharedDocMutation(
               user,
               expectedSnapshot,
@@ -725,52 +815,54 @@ class FirestoreDb {
             );
             conflicted = !firestoreCommitted;
           }
+        } catch (e) {
+          debugPrint(
+            'Failed Firestore ${perUserDismissOnly ? "ignore" : "disable"} for ${expectedSnapshot.firestoreId}: $e',
+          );
+          firestoreCommitted = false;
         }
-      } else if (!repairSqliteOnly) {
-        firestoreCommitted = await _commitSharedDocMutation(
-          user,
-          expectedSnapshot,
-          perUserDismissOnly: perUserDismissOnly,
-        );
-        conflicted = !firestoreCommitted;
-      }
-    } catch (e) {
-      debugPrint(
-        'Failed Firestore ${perUserDismissOnly ? "ignore" : "disable"} for ${expectedSnapshot.firestoreId}: $e',
-      );
-      firestoreCommitted = false;
-    }
 
-    if (conflicted) {
-      return (
-        firestoreCommitted: false,
-        sqliteCommitted: false,
-        persisted: false,
-        conflicted: true,
-      );
-    }
+        if (conflicted) {
+          return (
+            firestoreCommitted: false,
+            sqliteCommitted: false,
+            persisted: false,
+            conflicted: true,
+          );
+        }
 
-    if (!repairFirestoreOnly) {
-      try {
-        sqliteCommitted = await _disableSharedAlarmInSqlite(
-          expectedSnapshot,
-          allowScheduleMismatchReconcile: firestoreCommitted,
-          perUserDismissOnly: perUserDismissOnly,
-          userId: user?.id,
-        );
-      } catch (e) {
-        debugPrint(
-          'Failed SQLite cleanup for shared alarm ${expectedSnapshot.firestoreId}: $e',
-        );
-        sqliteCommitted = false;
-      }
-    }
+        if (!repairFirestoreOnly) {
+          try {
+            final sqliteResult = await _disableSharedAlarmInSqliteLocked(
+              expectedSnapshot,
+              allowScheduleMismatchReconcile: firestoreCommitted,
+              perUserDismissOnly: perUserDismissOnly,
+              userId: user?.id,
+            );
+            sqliteCommitted = sqliteResult.sqliteCommitted;
+            if (sqliteResult.conflicted) {
+              return (
+                firestoreCommitted: false,
+                sqliteCommitted: false,
+                persisted: false,
+                conflicted: true,
+              );
+            }
+          } catch (e) {
+            debugPrint(
+              'Failed SQLite cleanup for shared alarm ${expectedSnapshot.firestoreId}: $e',
+            );
+            sqliteCommitted = false;
+          }
+        }
 
-    return (
-      firestoreCommitted: firestoreCommitted,
-      sqliteCommitted: sqliteCommitted,
-      persisted: firestoreCommitted && sqliteCommitted,
-      conflicted: false,
+        return (
+          firestoreCommitted: firestoreCommitted,
+          sqliteCommitted: sqliteCommitted,
+          persisted: firestoreCommitted && sqliteCommitted,
+          conflicted: false,
+        );
+      },
     );
   }
 
@@ -912,6 +1004,7 @@ class FirestoreDb {
       }
       final docRevision = Utils.scheduleRevisionKey(
         AlarmModel.fromMap(rawData),
+        includeMemberOffsets: false,
       );
       final storedRevision =
           rawData['dismissalScheduleRevision']?.toString().trim() ?? '';

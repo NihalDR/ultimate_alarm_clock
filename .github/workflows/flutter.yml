@@ -28,3 +28,30 @@ jobs:
 
       - name: Build Flutter app for Android
         run: flutter build apk --debug
+
+  test-scheduling:
+    name: Scheduling & DST Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v2
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.22.2
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run alarm model and scheduling tests
+        run: flutter test test/alarm_model_test.dart test/alarm_scheduling_test.dart
+
+      - name: Run DST gap test under America/New_York timezone
+        env:
+          TZ: America/New_York
+        run: >
+          flutter test
+          --plain-name "DST-gap restoration preserves picker time under host America/New_York TZ"
+          test/alarm_scheduling_test.dart

@@ -30,6 +30,26 @@ class _TestThemeController extends ThemeController {
   void onInit() {}
 }
 
+// ignore: subtype_of_sealed_class
+class _FakeDocumentSnapshot implements DocumentSnapshot<Map<String, dynamic>> {
+  _FakeDocumentSnapshot(this._id, this._data);
+
+  final String _id;
+  final Map<String, dynamic> _data;
+
+  @override
+  String get id => _id;
+
+  @override
+  bool get exists => true;
+
+  @override
+  Map<String, dynamic>? data() => _data;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _TestHomeController extends HomeController {
   @override
   // ignore: must_call_super
@@ -2962,12 +2982,15 @@ void main() {
     test(
       'DST-gap restoration preserves picker time under host America/New_York TZ',
       () {
-        if (Platform.environment['TZ'] != 'America/New_York') {
+        // Windows Dart SDK ignores TZ env vars and reads OS Win32 timezone settings;
+        // enforce the host TZ subprocess check on POSIX hosts and in dedicated Ubuntu CI.
+        if (!Platform.isWindows &&
+            Platform.environment['TZ'] != 'America/New_York') {
           var dir = File(Platform.resolvedExecutable).parent;
-          var flutterExe = Platform.isWindows ? 'flutter.bat' : 'flutter';
+          var flutterExe = 'flutter';
           for (var i = 0; i < 8; i++) {
             final candidate = File(
-              '${dir.path}${Platform.pathSeparator}bin${Platform.pathSeparator}${Platform.isWindows ? 'flutter.bat' : 'flutter'}',
+              '${dir.path}${Platform.pathSeparator}bin${Platform.pathSeparator}flutter',
             );
             if (candidate.existsSync()) {
               flutterExe = candidate.path;
@@ -2993,9 +3016,11 @@ void main() {
           return;
         }
 
-        // Proof that host plain DateTime cannot represent 02:30 during NY spring-forward gap.
-        final plainGap = DateTime(2027, 3, 14, 2, 30);
-        expect(plainGap.hour, isNot(2));
+        if (!Platform.isWindows) {
+          // Proof that POSIX host plain DateTime cannot represent 02:30 during NY spring-forward gap.
+          final plainGap = DateTime(2027, 3, 14, 2, 30);
+          expect(plainGap.hour, isNot(2));
+        }
 
         final springTarget = TimezoneUtils.convertLocalDateTimeToTarget(
           localDate: DateTime(2027, 3, 14),
@@ -3326,6 +3351,248 @@ void main() {
               resolvedFirst.millisecondsSinceEpoch,
           const Duration(hours: 1).inMilliseconds,
         );
+
+        // 9. timeUntilNextOccurrence preserves epoch on BOTH Nov 1 NY fall-back instants
+        expect(
+          Utils.timeUntilNextOccurrence(
+            fallBackTargetMember,
+            now: first0130Ny,
+            localTimezoneId: 'America/New_York',
+          ),
+          '15 minutes',
+        );
+        expect(
+          Utils.timeUntilNextOccurrence(
+            fallBackTargetMember,
+            now: second0130Ny,
+            localTimezoneId: 'America/New_York',
+          ),
+          '23 hours 15 minutes',
+        );
+
+        // 10. Mirror repair rejects re-enabling a shared alarm dismissed by current recipient
+        final dismissedRemoteDoc = {
+          ...committedRemoteDoc,
+          'isEnabled': true,
+          'dismissedByUsers': ['member-u1'],
+          'dismissalScheduleRevision': Utils.scheduleRevisionKey(
+            memberToggled,
+            includeMemberOffsets: false,
+          ),
+        };
+        final mirrorEnableAttempt = AlarmModel.fromMap(
+          AlarmModel.toMap(memberToggled),
+        )
+          ..firestoreId = 'shared-member-1'
+          ..isEnabled = true
+          ..mainAlarmTime = '08:00'
+          ..memberOffsetMinutes = 30
+          ..memberOffsetBefore = false
+          ..offsetDetails = memberToggled.offsetDetails;
+        expect(
+          FirestoreDb.matchesRemoteSharedAlarmDocument(
+            dismissedRemoteDoc,
+            mirrorEnableAttempt,
+            currentUserId: 'member-u1',
+          ),
+          isFalse,
+        );
+        expect(
+          FirestoreDb.matchesRemoteSharedAlarmDocument(
+            dismissedRemoteDoc,
+            mirrorEnableAttempt,
+            currentUserId: 'other-user-2',
+          ),
+          isTrue,
+        );
+
+        // 11. Replayed shared ignore repairs SQLite before acknowledging
+        final sharedDismissedRemote = _buildAlarm(
+          id: 'shared-replay-id',
+          firestoreId: 'shared-replay-doc',
+          hour: 8,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2026-12-07 ',
+          ringOn: true,
+        )
+          ..isEnabled = true
+          ..isSharedAlarmEnabled = true;
+        final sharedTriggerMs = DateTime(2026, 12, 7, 8, 0).millisecondsSinceEpoch;
+        var scheduledSharedSqliteRetry = false;
+        final ackSharedBeforeRepair =
+            await HomeController.reconcilePendingSharedDisableReplay(
+          alarmId: 'shared-replay-doc',
+          scheduledTriggerAtMs: sharedTriggerMs,
+          hasEnabledSqliteRow: (_) async => true,
+          findRemoteSharedAlarm: (_) async =>
+              (alarm: sharedDismissedRemote, isDismissedForUser: true),
+          retryRepairSqlite: (_) async => (
+            firestoreCommitted: true,
+            sqliteCommitted: false,
+            persisted: false,
+            conflicted: false,
+          ),
+          scheduleSqliteRetry: (_) {
+            scheduledSharedSqliteRetry = true;
+          },
+        );
+        expect(ackSharedBeforeRepair, isFalse);
+        expect(scheduledSharedSqliteRetry, isTrue);
+
+        var clearedSharedCacheAfterRepair = false;
+        final ackSharedAfterRepair =
+            await HomeController.reconcilePendingSharedDisableReplay(
+          alarmId: 'shared-replay-doc',
+          scheduledTriggerAtMs: sharedTriggerMs,
+          hasEnabledSqliteRow: (_) async => true,
+          findRemoteSharedAlarm: (_) async =>
+              (alarm: sharedDismissedRemote, isDismissedForUser: true),
+          retryRepairSqlite: (_) async => (
+            firestoreCommitted: true,
+            sqliteCommitted: true,
+            persisted: true,
+            conflicted: false,
+          ),
+          scheduleSqliteRetry: (_) {},
+          onRepaired: (_) async {
+            clearedSharedCacheAfterRepair = true;
+          },
+        );
+        expect(ackSharedAfterRepair, isTrue);
+        expect(clearedSharedCacheAfterRepair, isTrue);
+
+        // 12. AlarmModel.fromDocumentSnapshot derives member's shifted alarmDate + alarmTime together
+        final ownerDocSnapshot = _FakeDocumentSnapshot('shared-june8-doc', {
+          'alarmID': 'shared-june8-local',
+          'ownerId': 'owner-1',
+          'ownerName': 'Owner',
+          'lastEditedUserId': 'owner-1',
+          'mutexLock': true,
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+          'sharedUserIds': ['member-june8'],
+          'days': List<bool>.filled(7, false),
+          'alarmTime': '23:45',
+          'mainAlarmTime': '23:45',
+          'minutesSinceMidnight': 23 * 60 + 45,
+          'alarmDate': '2027-06-08 ',
+          'ringOn': true,
+          'isTimezoneEnabled': false,
+          'timezoneId': '',
+          'offsetDetails': {
+            'member-june8': {
+              'offsetDuration': 30,
+              'isOffsetBefore': false,
+              'offsettedTime': '00:15',
+            },
+          },
+        });
+        final memberJune8Model = AlarmModel.fromDocumentSnapshot(
+          documentSnapshot: ownerDocSnapshot,
+          user: UserModel(
+            id: 'member-june8',
+            fullName: 'Member',
+            firstName: 'Member',
+            lastName: '',
+            email: 'm@example.com',
+          ),
+        );
+        expect(memberJune8Model.alarmTime, '00:15');
+        expect(memberJune8Model.alarmDate.trim(), '2027-06-09');
+        expect(memberJune8Model.mainAlarmDate?.trim(), '2027-06-08');
+        expect(AlarmModel.toMap(memberJune8Model)['alarmDate'].toString().trim(), '2027-06-08');
+
+        final nextFromJune7 = Utils.getNextOccurrenceDateTime(
+          memberJune8Model,
+          now: DateTime(2027, 6, 7, 12, 0),
+        );
+        expect(nextFromJune7, DateTime(2027, 6, 9, 0, 15));
+
+        final actualJune8MidnightAlarm = _buildAlarm(
+          id: 'actual-june8-0000',
+          hour: 0,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2027-06-08 ',
+          ringOn: true,
+        );
+        final actualJune9MorningAlarm = _buildAlarm(
+          id: 'actual-june9-0900',
+          hour: 9,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2027-06-09 ',
+          ringOn: true,
+        );
+        final selectedEarlyMorning = Utils.selectLatestAlarm(
+          [memberJune8Model, actualJune8MidnightAlarm],
+          _buildAlarm(
+            id: 'fallback-empty',
+            hour: 0,
+            minute: 0,
+            days: List<bool>.filled(7, false),
+          )..isEnabled = false,
+          wantNextAlarm: false,
+          now: DateTime(2027, 6, 8, 0, 20),
+        );
+        expect(selectedEarlyMorning.alarmID, 'actual-june8-0000');
+
+        final selectedRealMorning = Utils.selectLatestAlarm(
+          [memberJune8Model, actualJune9MorningAlarm],
+          _buildAlarm(
+            id: 'fallback-empty-2',
+            hour: 0,
+            minute: 0,
+            days: List<bool>.filled(7, false),
+          )..isEnabled = false,
+          wantNextAlarm: false,
+          now: DateTime(2027, 6, 9, 0, 20),
+        );
+        expect(selectedRealMorning.alarmID, 'shared-june8-local');
+
+        // 13. Non-member local fallback converts UTC/epoch `now` into localTimezoneId across midnight
+        final kolkataDaily = _buildAlarm(
+          id: 'kolkata-daily-0600',
+          hour: 6,
+          minute: 0,
+          days: List<bool>.filled(7, true),
+        );
+        // 02:00 UTC = 07:30 IST (already past 06:00 IST on Dec 7 -> next Dec 8 06:00 IST = +1350m)
+        final kolkataMins = Utils.getMinutesUntilNextOccurrence(
+          kolkataDaily,
+          now: DateTime.utc(2026, 12, 7, 2, 0),
+          localTimezoneId: 'Asia/Kolkata',
+        );
+        expect(kolkataMins, 1350);
+
+        // 14. Rolled-over repeat-free alarm (ringOn: false) is found by selectLatestAlarm lookback
+        final rolledOverOneTime = _buildAlarm(
+          id: 'rolled-one-time',
+          hour: 8,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2026-12-07 ',
+          ringOn: false,
+        );
+        final laterMorning = _buildAlarm(
+          id: 'later-0900',
+          hour: 9,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+        );
+        final matchedRolledOver = Utils.selectLatestAlarm(
+          [rolledOverOneTime, laterMorning],
+          _buildAlarm(
+            id: 'fallback',
+            hour: 0,
+            minute: 0,
+            days: List<bool>.filled(7, false),
+          ),
+          wantNextAlarm: false,
+          now: DateTime(2026, 12, 8, 8, 5),
+        );
+        expect(matchedRolledOver.alarmID, 'rolled-one-time');
       },
     );
   });

@@ -1,22 +1,249 @@
 package com.ccextractor.ultimate_alarm_clock
 
-import android.app.Service
-import android.content.Intent
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.Service
 import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import kotlinx.coroutines.*
-import kotlin.math.max
-import com.ccextractor.ultimate_alarm_clock.MainActivity
+import com.ccextractor.ultimate_alarm_clock.LocationHelper
 import com.ccextractor.ultimate_alarm_clock.LogDatabaseHelper
+import com.ccextractor.ultimate_alarm_clock.MainActivity
+import com.ccextractor.ultimate_alarm_clock.WeatherModel
+import com.google.gson.Gson
+import kotlinx.coroutines.*
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 class SmartControlCombinationService : Service() {
+    internal enum class CombinationAction {
+        RING,
+        CANCEL
+    }
+
+    internal data class ConditionEvaluation(
+        val shouldRing: Boolean,
+        val isRealResult: Boolean,
+        val reason: String
+    )
+
+    internal data class CombinationDecision(
+        val action: CombinationAction,
+        val recordIgnored: Boolean,
+        val reason: String
+    )
+
+    companion object {
+        private const val LOCATION_RADIUS_METERS = 500.0
+        private const val CHECK_TIMEOUT_MS = 30_000L
+
+        internal fun parseCoordinates(raw: String): Pair<Double, Double>? {
+            val parts = raw.trim().split(",")
+            if (parts.size != 2) return null
+            val lat = parts[0].trim().toDoubleOrNull() ?: return null
+            val lng = parts[1].trim().toDoubleOrNull() ?: return null
+            if (!lat.isFinite() || !lng.isFinite()) return null
+            return lat to lng
+        }
+
+        internal fun calculateDistanceMeters(
+            lat1Deg: Double,
+            lng1Deg: Double,
+            lat2Deg: Double,
+            lng2Deg: Double
+        ): Double {
+            val earthRadiusKm = 6371.0
+            val lat1 = Math.toRadians(lat1Deg)
+            val lng1 = Math.toRadians(lng1Deg)
+            val lat2 = Math.toRadians(lat2Deg)
+            val lng2 = Math.toRadians(lng2Deg)
+            val dLat = lat2 - lat1
+            val dLng = lng2 - lng1
+            val a = sin(dLat / 2).pow(2) + cos(lat1) * cos(lat2) * sin(dLng / 2).pow(2)
+            val c = 2 * atan2(sqrt(a), sqrt(1 - a))
+            return earthRadiusKm * c * 1000.0
+        }
+
+        internal fun evaluateLocationDistance(
+            locationConditionType: Int,
+            currentLat: Double,
+            currentLng: Double,
+            targetLat: Double,
+            targetLng: Double
+        ): ConditionEvaluation {
+            val distance = calculateDistanceMeters(currentLat, currentLng, targetLat, targetLng)
+            val isWithin500m = distance < LOCATION_RADIUS_METERS
+            val shouldRing = when (locationConditionType) {
+                0 -> true
+                1 -> isWithin500m
+                2 -> !isWithin500m
+                3 -> !isWithin500m
+                4 -> isWithin500m
+                else -> true
+            }
+            return ConditionEvaluation(
+                shouldRing = shouldRing,
+                isRealResult = true,
+                reason = "Location check (type=$locationConditionType, distance=${distance.toInt()}m, shouldRing=$shouldRing)"
+            )
+        }
+
+        internal fun parseWeatherTypes(input: String): String {
+            val weatherMap = mapOf(
+                0 to "sunny",
+                1 to "cloudy",
+                2 to "rainy",
+                3 to "windy",
+                4 to "stormy"
+            )
+            return try {
+                if (input.isEmpty() || input == "[]") return ""
+                input
+                    .removeSurrounding("[", "]")
+                    .split(",")
+                    .filter { it.trim().isNotEmpty() }
+                    .mapNotNull { weatherMap[it.trim().toIntOrNull()] }
+                    .joinToString(",")
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        internal fun classifyWeather(rain: Double, cloudCover: Int, windSpeed10m: Double): String {
+            return when {
+                rain > 0.0 && windSpeed10m > 40.0 -> "stormy"
+                rain > 0.0 -> "rainy"
+                cloudCover > 60 -> "cloudy"
+                windSpeed10m > 20.0 -> "windy"
+                else -> "sunny"
+            }
+        }
+
+        internal fun evaluateWeatherMatch(
+            weatherConditionType: Int,
+            weatherTypesRaw: String,
+            currentWeather: String
+        ): ConditionEvaluation {
+            val selectedTypes = parseWeatherTypes(weatherTypesRaw)
+            val allTypesSelected = selectedTypes == "sunny,cloudy,rainy,windy,stormy"
+            val weatherMatches =
+                selectedTypes.split(",").any { it.isNotEmpty() && it == currentWeather }
+            val shouldRing = when (weatherConditionType) {
+                0 -> true
+                1 -> weatherMatches
+                2 -> if (allTypesSelected) true else !weatherMatches
+                3 -> if (allTypesSelected) false else !weatherMatches
+                4 -> if (allTypesSelected) true else weatherMatches
+                else -> true
+            }
+            return ConditionEvaluation(
+                shouldRing = shouldRing,
+                isRealResult = true,
+                reason = "Weather check (type=$weatherConditionType, current=$currentWeather, matches=$weatherMatches, shouldRing=$shouldRing)"
+            )
+        }
+
+        internal fun evaluateActivityWindow(
+            activityConditionType: Int,
+            activityIntervalMinutes: Int,
+            screenOnTime: Long,
+            screenOffTime: Long,
+            nowMillis: Long = System.currentTimeMillis()
+        ): ConditionEvaluation {
+            if (activityConditionType == 0) {
+                return ConditionEvaluation(
+                    shouldRing = true,
+                    isRealResult = true,
+                    reason = "Activity condition off"
+                )
+            }
+            if (screenOnTime == 0L && screenOffTime == 0L) {
+                return ConditionEvaluation(
+                    shouldRing = true,
+                    isRealResult = false,
+                    reason = "No screen activity data available"
+                )
+            }
+            val intervalInMillis = activityIntervalMinutes * 60 * 1000L
+            val lastActivityTime = max(screenOnTime, screenOffTime)
+            val timeSinceLastActivity = nowMillis - lastActivityTime
+            val isActiveWithinInterval = timeSinceLastActivity <= intervalInMillis
+            val shouldRing = when (activityConditionType) {
+                1 -> isActiveWithinInterval
+                2 -> !isActiveWithinInterval
+                3 -> !isActiveWithinInterval
+                4 -> isActiveWithinInterval
+                else -> true
+            }
+            return ConditionEvaluation(
+                shouldRing = shouldRing,
+                isRealResult = true,
+                reason = "Activity check (type=$activityConditionType, active=$isActiveWithinInterval, shouldRing=$shouldRing)"
+            )
+        }
+
+        internal fun evaluateCombinationDecision(
+            combinationType: Int,
+            results: List<ConditionEvaluation>,
+            timedOut: Boolean
+        ): CombinationDecision {
+            if (timedOut) {
+                return CombinationDecision(
+                    action = CombinationAction.RING,
+                    recordIgnored = false,
+                    reason = "Smart control check timed out - defaulting to ring"
+                )
+            }
+            if (results.isEmpty() || results.any { !it.isRealResult }) {
+                return CombinationDecision(
+                    action = CombinationAction.RING,
+                    recordIgnored = false,
+                    reason = "Smart control check unavailable - defaulting to ring"
+                )
+            }
+            val shouldRing = when (combinationType) {
+                0 -> results.all { it.shouldRing }
+                1 -> results.any { it.shouldRing }
+                else -> true
+            }
+            return if (shouldRing) {
+                CombinationDecision(
+                    action = CombinationAction.RING,
+                    recordIgnored = false,
+                    reason = if (combinationType == 1) {
+                        "Alarm ringing - AT LEAST ONE smart control condition passed"
+                    } else {
+                        "Alarm ringing - ALL smart control conditions passed"
+                    }
+                )
+            } else {
+                CombinationDecision(
+                    action = CombinationAction.CANCEL,
+                    recordIgnored = true,
+                    reason = if (combinationType == 1) {
+                        "Alarm cancelled - NO smart control conditions passed"
+                    } else {
+                        "Alarm cancelled - NOT ALL smart control conditions passed"
+                    }
+                )
+            }
+        }
+    }
+
     private val NOTIFICATION_ID = 1003
     private val CHANNEL_ID = "smart_control_combination_channel"
+    private val gson = Gson()
     
     private var serviceJob = SupervisorJob()
     private var serviceScope = CoroutineScope(Dispatchers.IO + serviceJob)
@@ -81,159 +308,251 @@ class SmartControlCombinationService : Service() {
         Log.d("SmartControlCombination", "Location: ${request.isLocationEnabled}, Weather: ${request.isWeatherEnabled}, Activity: ${request.isActivityEnabled}")
         
         serviceScope.launch {
+            val checks = mutableListOf<Deferred<ConditionEvaluation>>()
             try {
-                val locationDeferred = if (request.isLocationEnabled) {
-                    CompletableDeferred<Boolean>().also { deferred ->
-                        launch { deferred.complete(checkLocationCondition(intent)) }
-                    }
-                } else {
-                    null
+                if (request.isLocationEnabled) {
+                    checks.add(async { checkLocationConditionSafe(intent) })
                 }
-                val weatherDeferred = if (request.isWeatherEnabled) {
-                    CompletableDeferred<Boolean>().also { deferred ->
-                        launch { deferred.complete(checkWeatherCondition(intent)) }
-                    }
-                } else {
-                    null
+                if (request.isWeatherEnabled) {
+                    checks.add(async { checkWeatherConditionSafe(intent) })
                 }
-                val activityDeferred = if (request.isActivityEnabled) {
-                    CompletableDeferred<Boolean>().also { deferred ->
-                        launch { deferred.complete(checkActivityCondition(intent)) }
-                    }
-                } else {
-                    null
+                if (request.isActivityEnabled) {
+                    checks.add(async { checkActivityCondition(intent) })
                 }
 
-                withTimeoutOrNull(30000) {
-                    locationDeferred?.await()
-                    weatherDeferred?.await()
-                    activityDeferred?.await()
+                val finishedOnTime = if (checks.isEmpty()) {
+                    true
+                } else {
+                    withTimeoutOrNull(CHECK_TIMEOUT_MS) {
+                        checks.awaitAll()
+                    } != null
                 }
 
-                val results = mutableListOf<Boolean>()
-                var expectedResultCount = 0
-                if (locationDeferred != null) {
-                    expectedResultCount++
-                    if (locationDeferred.isCompleted) {
-                        results.add(locationDeferred.await())
-                    }
-                }
-                if (weatherDeferred != null) {
-                    expectedResultCount++
-                    if (weatherDeferred.isCompleted) {
-                        results.add(weatherDeferred.await())
-                    }
-                }
-                if (activityDeferred != null) {
-                    expectedResultCount++
-                    if (activityDeferred.isCompleted) {
-                        results.add(activityDeferred.await())
+                if (!finishedOnTime) {
+                    Log.w(
+                        "SmartControlCombination",
+                        "Timed out after ${CHECK_TIMEOUT_MS}ms waiting for smart control checks on ${request.alarmID}; cancelling outstanding checks"
+                    )
+                    checks.forEach { deferred ->
+                        if (deferred.isActive) {
+                            deferred.cancel()
+                        }
                     }
                 }
 
-                evaluateCombinationResult(request, results, expectedResultCount)
+                val completedResults = checks.mapNotNull { deferred ->
+                    if (deferred.isCompleted && !deferred.isCancelled) {
+                        runCatching { deferred.await() }.getOrNull()
+                    } else {
+                        null
+                    }
+                }
+
+                evaluateCombinationResult(
+                    request = request,
+                    results = completedResults,
+                    expectedResultCount = checks.size,
+                    timedOut = !finishedOnTime
+                )
             } finally {
                 finishStartRequest(request.startId)
             }
         }
     }
-    
-    private suspend fun checkLocationCondition(intent: Intent): Boolean {
-        // For now, delegate to the existing LocationFetcherService
-        // This is a simplified version - in practice, we'd need to extract the actual logic
-        val locationConditionType = intent.getIntExtra("locationConditionType", 2)
-        val location = intent.getStringExtra("location") ?: ""
-        
-        Log.d("SmartControlCombination", "Location check: type=$locationConditionType, location=$location")
-        
-        // For testing purposes, simulate the location check based on condition type
-        // In a real implementation, this would check actual location
-        return when (locationConditionType) {
-            1 -> true  // Ring when at location - assume we're at location
-            2 -> false // Cancel when at location - assume we're at location, so cancel
-            3 -> false // Ring when away from location - assume we're at location, so don't ring
-            4 -> true  // Cancel when away from location - assume we're at location, so don't cancel
-            else -> true
+
+    private suspend fun checkLocationConditionSafe(intent: Intent): ConditionEvaluation {
+        return try {
+            checkLocationCondition(intent)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("SmartControlCombination", "Location check failed: ${e.message}")
+            ConditionEvaluation(
+                shouldRing = true,
+                isRealResult = false,
+                reason = "Location check error: ${e.message}"
+            )
         }
     }
-    
-    private suspend fun checkWeatherCondition(intent: Intent): Boolean {
-        // For now, delegate to the existing WeatherFetcherService logic
+
+    private suspend fun checkWeatherConditionSafe(intent: Intent): ConditionEvaluation {
+        return try {
+            checkWeatherCondition(intent)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("SmartControlCombination", "Weather check failed: ${e.message}")
+            ConditionEvaluation(
+                shouldRing = true,
+                isRealResult = false,
+                reason = "Weather check error: ${e.message}"
+            )
+        }
+    }
+
+    private fun checkLocationCondition(intent: Intent): ConditionEvaluation {
+        val locationConditionType = intent.getIntExtra("locationConditionType", 2)
+        val targetLocation = intent.getStringExtra("location") ?: ""
+        if (locationConditionType == 0) {
+            return ConditionEvaluation(
+                shouldRing = true,
+                isRealResult = true,
+                reason = "Location condition off"
+            )
+        }
+
+        val targetCoords = parseCoordinates(targetLocation)
+        if (targetCoords == null) {
+            Log.e("SmartControlCombination", "Invalid target location format: $targetLocation")
+            return ConditionEvaluation(
+                shouldRing = true,
+                isRealResult = false,
+                reason = "Invalid target location"
+            )
+        }
+
+        val currentRaw = LocationHelper(this).getCurrentLocation()
+        val currentCoords = parseCoordinates(currentRaw)
+        if (currentCoords == null) {
+            Log.w("SmartControlCombination", "Current location unavailable: $currentRaw")
+            return ConditionEvaluation(
+                shouldRing = true,
+                isRealResult = false,
+                reason = "Current location unavailable"
+            )
+        }
+
+        return evaluateLocationDistance(
+            locationConditionType = locationConditionType,
+            currentLat = currentCoords.first,
+            currentLng = currentCoords.second,
+            targetLat = targetCoords.first,
+            targetLng = targetCoords.second
+        )
+    }
+
+    private fun isNetworkAvailable(): Boolean {
+        val connectivityManager =
+            getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = connectivityManager.activeNetwork ?: return false
+        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    private fun checkWeatherCondition(intent: Intent): ConditionEvaluation {
         val weatherConditionType = intent.getIntExtra("weatherConditionType", 2)
         val weatherTypes = intent.getStringExtra("weatherTypes") ?: "[]"
-        
-        Log.d("SmartControlCombination", "Weather check: type=$weatherConditionType, weather=$weatherTypes")
-        
-        // For testing purposes, simulate weather matching
-        // In a real implementation, this would check actual weather
-        val weatherMatches = true // Assume current weather matches selected types
-        
-        return when (weatherConditionType) {
-            1 -> weatherMatches  // Ring when weather matches
-            2 -> !weatherMatches // Cancel when weather matches - if matches, return false (cancel)
-            3 -> !weatherMatches // Ring when weather different
-            4 -> weatherMatches  // Cancel when weather different
-            else -> true
+        if (weatherConditionType == 0) {
+            return ConditionEvaluation(
+                shouldRing = true,
+                isRealResult = true,
+                reason = "Weather condition off"
+            )
         }
+        if (!isNetworkAvailable()) {
+            Log.w("SmartControlCombination", "No network connectivity for weather check")
+            return ConditionEvaluation(
+                shouldRing = true,
+                isRealResult = false,
+                reason = "No network connectivity"
+            )
+        }
+
+        val currentRaw = LocationHelper(this).getCurrentLocation()
+        val coords = parseCoordinates(currentRaw)
+        if (coords == null) {
+            Log.w("SmartControlCombination", "Location unavailable for weather check: $currentRaw")
+            return ConditionEvaluation(
+                shouldRing = true,
+                isRealResult = false,
+                reason = "Location unavailable for weather"
+            )
+        }
+
+        val weatherUrl =
+            "https://api.open-meteo.com/v1/forecast?latitude=${coords.first}&longitude=${coords.second}&current=rain,snowfall,cloud_cover,wind_speed_10m"
+        val connection = (URL(weatherUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 10_000
+        }
+        val body = try {
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                Log.w("SmartControlCombination", "Weather API HTTP $code")
+                return ConditionEvaluation(
+                    shouldRing = true,
+                    isRealResult = false,
+                    reason = "Weather API returned HTTP $code"
+                )
+            }
+            connection.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            connection.disconnect()
+        }
+
+        val parsed = runCatching { gson.fromJson(body, WeatherModel::class.java) }.getOrNull()
+        val current = parsed?.current
+        val rain = current?.rain
+        val cloudCover = current?.cloudCover
+        val windSpeed = current?.windSpeed10m
+        if (rain == null || cloudCover == null || windSpeed == null) {
+            Log.w("SmartControlCombination", "Incomplete weather API payload")
+            return ConditionEvaluation(
+                shouldRing = true,
+                isRealResult = false,
+                reason = "Incomplete weather API response"
+            )
+        }
+
+        val currentWeather = classifyWeather(rain, cloudCover, windSpeed)
+        return evaluateWeatherMatch(
+            weatherConditionType = weatherConditionType,
+            weatherTypesRaw = weatherTypes,
+            currentWeather = currentWeather
+        )
     }
-    
-    private fun checkActivityCondition(intent: Intent): Boolean {
+
+    private fun checkActivityCondition(intent: Intent): ConditionEvaluation {
         val activityConditionType = intent.getIntExtra("activityConditionType", 0)
         val activityInterval = intent.getIntExtra("activityInterval", 30)
         val screenOnTime = intent.getLongExtra("screenOnTime", 0L)
         val screenOffTime = intent.getLongExtra("screenOffTime", 0L)
-        
-        if (activityConditionType == 0) return true // Off condition
-        
-        val currentTimeMillis = System.currentTimeMillis()
-        val intervalInMillis = activityInterval * 60 * 1000L
-        val lastActivityTime = kotlin.math.max(screenOnTime, screenOffTime)
-        val timeSinceLastActivity = currentTimeMillis - lastActivityTime
-        val isActiveWithinInterval = timeSinceLastActivity <= intervalInMillis
-        
-        return when (activityConditionType) {
-            1 -> isActiveWithinInterval      // Ring when active
-            2 -> !isActiveWithinInterval     // Cancel when active
-            3 -> !isActiveWithinInterval     // Ring when inactive
-            4 -> isActiveWithinInterval      // Cancel when inactive
-            else -> true
-        }
+        return evaluateActivityWindow(
+            activityConditionType = activityConditionType,
+            activityIntervalMinutes = activityInterval,
+            screenOnTime = screenOnTime,
+            screenOffTime = screenOffTime
+        )
     }
-    
+
     private fun evaluateCombinationResult(
         request: SmartControlRequest,
-        results: List<Boolean>,
-        expectedResultCount: Int
+        results: List<ConditionEvaluation>,
+        expectedResultCount: Int,
+        timedOut: Boolean
     ) {
-        Log.d("SmartControlCombination", "Results so far: ${results.size}/$expectedResultCount")
+        Log.d(
+            "SmartControlCombination",
+            "Results: ${results.size}/$expectedResultCount, timedOut=$timedOut, reasons=${results.map { it.reason }}"
+        )
 
-        if (results.size >= expectedResultCount && expectedResultCount > 0) {
-            val shouldRing = when (request.smartControlCombinationType) {
-                0 -> { // AND logic - ALL must pass (return true)
-                    val allPass = results.all { it }
-                    Log.d("SmartControlCombination", "AND logic: all results must be true. Results: $results, All pass: $allPass")
-                    allPass
-                }
-                1 -> { // OR logic - ANY can pass (return true)
-                    val anyPass = results.any { it }
-                    Log.d("SmartControlCombination", "OR logic: any result can be true. Results: $results, Any pass: $anyPass")
-                    anyPass
-                }
-                else -> {
-                    Log.d("SmartControlCombination", "Unknown combination type: ${request.smartControlCombinationType}")
-                    true
-                }
-            }
+        val decision = evaluateCombinationDecision(
+            combinationType = request.smartControlCombinationType,
+            results = results,
+            timedOut = timedOut
+        )
+        Log.d(
+            "SmartControlCombination",
+            "Final decision: action=${decision.action}, recordIgnored=${decision.recordIgnored}, reason=${decision.reason}"
+        )
 
-            Log.d("SmartControlCombination", "Final decision: shouldRing = $shouldRing (combination type: ${request.smartControlCombinationType})")
-
-            if (shouldRing) {
-                ringAlarm(request)
-            } else {
-                cancelAlarm(request)
-            }
+        if (decision.action == CombinationAction.RING) {
+            ringAlarm(request, decision.reason)
         } else {
-            Log.d("SmartControlCombination", "Timed out or missing smart control results for ${request.alarmID}")
+            cancelAlarm(request, decision.recordIgnored, decision.reason)
         }
     }
 
@@ -256,7 +575,7 @@ class SmartControlCombinationService : Service() {
         }
     }
 
-    private fun ringAlarm(request: SmartControlRequest) {
+    private fun ringAlarm(request: SmartControlRequest, logMessage: String? = null) {
         Log.d("SmartControlCombination", "Ringing alarm - smart control combination passed")
 
         val flutterIntent = Intent(this, MainActivity::class.java).apply {
@@ -275,37 +594,43 @@ class SmartControlCombinationService : Service() {
 
         startActivity(flutterIntent)
 
-        val logMessage = when (request.smartControlCombinationType) {
+        val resolvedLog = logMessage ?: when (request.smartControlCombinationType) {
             0 -> "Alarm ringing - ALL smart control conditions passed"
             1 -> "Alarm ringing - AT LEAST ONE smart control condition passed"
             else -> "Alarm ringing - smart control combination logic"
         }
 
         logdbHelper.insertLog(
-            logMessage,
+            resolvedLog,
             status = LogDatabaseHelper.Status.SUCCESS,
             type = LogDatabaseHelper.LogType.NORMAL,
             hasRung = 1
         )
     }
 
-    private fun cancelAlarm(request: SmartControlRequest) {
+    private fun cancelAlarm(
+        request: SmartControlRequest,
+        recordIgnored: Boolean,
+        logMessage: String? = null
+    ) {
         Log.d("SmartControlCombination", "Canceling alarm - smart control combination failed")
-        com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils.recordIgnoredAlarmOccurrence(
-            context = this,
-            alarmID = request.alarmID,
-            isSharedAlarm = request.isSharedAlarm,
-            scheduledTriggerAtMs = request.scheduledTriggerAtMs
-        )
+        if (recordIgnored) {
+            com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils.recordIgnoredAlarmOccurrence(
+                context = this,
+                alarmID = request.alarmID,
+                isSharedAlarm = request.isSharedAlarm,
+                scheduledTriggerAtMs = request.scheduledTriggerAtMs
+            )
+        }
 
-        val logMessage = when (request.smartControlCombinationType) {
+        val resolvedLog = logMessage ?: when (request.smartControlCombinationType) {
             0 -> "Alarm cancelled - NOT ALL smart control conditions passed"
             1 -> "Alarm cancelled - NO smart control conditions passed"
             else -> "Alarm cancelled - smart control combination logic"
         }
 
         logdbHelper.insertLog(
-            logMessage,
+            resolvedLog,
             status = LogDatabaseHelper.Status.WARNING,
             type = LogDatabaseHelper.LogType.NORMAL,
             hasRung = 0

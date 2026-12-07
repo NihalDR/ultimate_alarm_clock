@@ -40,7 +40,53 @@ object AlarmUtils {
     const val PREF_SHARED_ALARM_OFFSET_BEFORE = "flutter.shared_alarm_offset_before"
     const val PREF_PENDING_IGNORED_ALARMS = "flutter.pending_ignored_alarms"
     const val LATE_TRIGGER_GRACE_WINDOW_MS = 60L * 60_000L
+    const val NATIVE_TRANSIT_GRACE_WINDOW_MS = 5L * 60_000L
+    val sharedCacheLock = Any()
     private val pendingIgnoredLock = Any()
+
+    data class NativeScheduleFirePlan(
+        val scheduledTriggerAtMs: Long,
+        val fireAtMillis: Long
+    )
+
+    /**
+     * Resolves how a Flutter `scheduleAlarm` request should be armed on Android:
+     * - Future explicit occurrences arm at `explicitTriggerAtMs`.
+     * - Late-delivered explicit occurrences still within [lateTransitGraceMs] fire
+     *   immediately (`nowMillis + 1000L`) rather than re-adding prepare-time `intervalToAlarm`.
+     * - Stale explicit occurrences older than [lateTransitGraceMs] are discarded (`null`).
+     */
+    fun resolveNativeScheduleFirePlan(
+        explicitTriggerAtMs: Long?,
+        intervalToAlarm: Long,
+        nowMillis: Long = System.currentTimeMillis(),
+        lateTransitGraceMs: Long = NATIVE_TRANSIT_GRACE_WINDOW_MS
+    ): NativeScheduleFirePlan? {
+        if (explicitTriggerAtMs != null && explicitTriggerAtMs > 0L) {
+            if (explicitTriggerAtMs > nowMillis) {
+                return NativeScheduleFirePlan(
+                    scheduledTriggerAtMs = explicitTriggerAtMs,
+                    fireAtMillis = explicitTriggerAtMs
+                )
+            }
+            val elapsedMs = nowMillis - explicitTriggerAtMs
+            if (elapsedMs <= lateTransitGraceMs) {
+                return NativeScheduleFirePlan(
+                    scheduledTriggerAtMs = explicitTriggerAtMs,
+                    fireAtMillis = nowMillis + 1000L
+                )
+            }
+            return null
+        }
+        if (intervalToAlarm <= 0L) {
+            return null
+        }
+        val computedTrigger = nowMillis + intervalToAlarm
+        return NativeScheduleFirePlan(
+            scheduledTriggerAtMs = computedTrigger,
+            fireAtMillis = computedTrigger
+        )
+    }
 
     fun resolveExactTimeZone(timezoneId: String): TimeZone? {
         val trimmed = timezoneId.trim()
@@ -120,19 +166,6 @@ object AlarmUtils {
         return cal.timeInMillis
     }
 
-    private fun compareCalendarDates(
-        y1: Int,
-        m1: Int,
-        d1: Int,
-        y2: Int,
-        m2: Int,
-        d2: Int
-    ): Int {
-        if (y1 != y2) return y1.compareTo(y2)
-        if (m1 != m2) return m1.compareTo(m2)
-        return d1.compareTo(d2)
-    }
-
     /**
      * Computes milliseconds until the next occurrence in [timezoneId] when target-zone
      * scheduling is active, preserving distinct instants during local fall-back hours.
@@ -196,6 +229,34 @@ object AlarmUtils {
                 isOffsetBefore = isOffsetBefore
             )
         }
+        val normalizedDays = if (days.length == 7) days else "0000000"
+        val hasRepeatDays = normalizedDays.contains('1')
+        val parsedLocalDate = parseYearMonthDay(alarmDate)
+
+        // Flutter persists effective member-local `alarmDate` and `alarmTime`
+        // for dated overrides, keeping `mainAlarmTime` + `offsetMinutes` for weekday recurrence.
+        if (parsedLocalDate != null && (ringOn == 1 || !hasRepeatDays)) {
+            val effectiveHourMinute = parseHourMinute(alarmTime) ?: parseHourMinute(mainAlarmTime)
+            if (effectiveHourMinute != null) {
+                val (dy, dm, dd) = parsedLocalDate
+                val datedCandidateMs = buildCandidateMillis(
+                    tz = localTimeZone,
+                    year = dy,
+                    month = dm,
+                    day = dd,
+                    hour = effectiveHourMinute.first,
+                    minute = effectiveHourMinute.second,
+                    offsetMinutes = 0,
+                    isOffsetBefore = true
+                )
+                val diff = datedCandidateMs - nowMillis
+                if (diff > 0L) return diff
+            }
+            if (ringOn == 1 && !hasRepeatDays) {
+                return null
+            }
+        }
+
         val effectiveLocalTime =
             if (offsetMinutes > 0 && !mainAlarmTime.isNullOrBlank()) mainAlarmTime else alarmTime
         val (hour, minute) = parseHourMinute(effectiveLocalTime) ?: return null
@@ -204,8 +265,8 @@ object AlarmUtils {
             hour = hour,
             minute = minute,
             days = days,
-            alarmDate = alarmDate,
-            ringOn = ringOn,
+            alarmDate = null,
+            ringOn = 0,
             nowMillis = nowMillis,
             offsetMinutes = offsetMinutes,
             isOffsetBefore = isOffsetBefore
@@ -226,9 +287,6 @@ object AlarmUtils {
         val nowCal = Calendar.getInstance(tz).apply {
             timeInMillis = nowMillis
         }
-        val nowYear = nowCal.get(Calendar.YEAR)
-        val nowMonth = nowCal.get(Calendar.MONTH) + 1
-        val nowDay = nowCal.get(Calendar.DAY_OF_MONTH)
 
         val normalizedDays = if (days.length == 7) days else "0000000"
         val hasRepeatDays = normalizedDays.contains('1')
@@ -236,30 +294,29 @@ object AlarmUtils {
 
         if (parsedDate != null && (ringOn == 1 || !hasRepeatDays)) {
             val (dy, dm, dd) = parsedDate
-            val dateCmp = compareCalendarDates(dy, dm, dd, nowYear, nowMonth, nowDay)
-            if (dateCmp > 0 || (dateCmp == 0 && ringOn == 1)) {
-                val candidateMs = buildCandidateMillis(
-                    tz,
-                    dy,
-                    dm,
-                    dd,
-                    hour,
-                    minute,
-                    offsetMinutes = offsetMinutes,
-                    isOffsetBefore = isOffsetBefore
-                )
-                val diff = candidateMs - nowMillis
-                if (diff > 0L) return diff
-            }
-            if (!hasRepeatDays) {
+            val candidateMs = buildCandidateMillis(
+                tz,
+                dy,
+                dm,
+                dd,
+                hour,
+                minute,
+                offsetMinutes = offsetMinutes,
+                isOffsetBefore = isOffsetBefore
+            )
+            val diff = candidateMs - nowMillis
+            if (diff > 0L) return diff
+            if (ringOn == 1 && !hasRepeatDays) {
                 return null
             }
         }
 
-        val startOffset = if (offsetMinutes > 0 && !isOffsetBefore) -2 else 0
+        val maxDayShift = if (offsetMinutes > 0) (offsetMinutes + 1439) / 1440 + 1 else 0
+        val startOffset = if (offsetMinutes > 0 && !isOffsetBefore) -maxDayShift else 0
+        val endOffset = if (offsetMinutes > 0 && isOffsetBefore) 7 + maxDayShift else 7
 
         if (!hasRepeatDays || normalizedDays == "1111111") {
-            for (offset in startOffset..2) {
+            for (offset in startOffset..(2 + maxDayShift)) {
                 val candidateCal = (nowCal.clone() as Calendar).apply {
                     add(Calendar.DAY_OF_MONTH, offset)
                 }
@@ -280,7 +337,7 @@ object AlarmUtils {
             return null
         }
 
-        for (i in startOffset..7) {
+        for (i in startOffset..endOffset) {
             val candidateDayCal = (nowCal.clone() as Calendar).apply {
                 add(Calendar.DAY_OF_MONTH, i)
             }
@@ -323,6 +380,46 @@ object AlarmUtils {
         offsetMinutes: Int = 0,
         isOffsetBefore: Boolean = true
     ): SharedBootSchedule {
+        fun computeLegacyOrRetryableSchedule(): SharedBootSchedule {
+            if (isMetadataLookupError) {
+                return SharedBootSchedule(
+                    intervalToAlarm = -1L,
+                    scheduledTriggerAtMs = -1L,
+                    shouldClearCache = false,
+                    shouldPersistTriggerAtMs = false,
+                    isRetryableLookupError = true
+                )
+            }
+            // Preserve accepted legacy alarms (only ID + HH:mm, without schedule metadata)
+            // across one or more reboots until Flutter opens and saves full metadata.
+            val legacyHourMinute = parseHourMinute(fallbackAlarmTime)
+            if (legacyHourMinute != null) {
+                val legacyInterval = computeZoneIntervalMillis(
+                    tz = localTimeZone,
+                    hour = legacyHourMinute.first,
+                    minute = legacyHourMinute.second,
+                    days = "0000000",
+                    alarmDate = null,
+                    ringOn = 0,
+                    nowMillis = nowMillis
+                )
+                if (legacyInterval != null && legacyInterval > 0L) {
+                    return SharedBootSchedule(
+                        intervalToAlarm = legacyInterval,
+                        scheduledTriggerAtMs = nowMillis + legacyInterval,
+                        shouldClearCache = false,
+                        shouldPersistTriggerAtMs = true
+                    )
+                }
+            }
+            return SharedBootSchedule(
+                intervalToAlarm = -1L,
+                scheduledTriggerAtMs = -1L,
+                shouldClearCache = true,
+                shouldPersistTriggerAtMs = false
+            )
+        }
+
         if (triggerAtMs > 0L) {
             if (triggerAtMs > nowMillis) {
                 return SharedBootSchedule(
@@ -341,14 +438,8 @@ object AlarmUtils {
                     shouldPersistTriggerAtMs = false
                 )
             }
-            if (!hasScheduleMetadata && isMetadataLookupError) {
-                return SharedBootSchedule(
-                    intervalToAlarm = -1L,
-                    scheduledTriggerAtMs = -1L,
-                    shouldClearCache = false,
-                    shouldPersistTriggerAtMs = false,
-                    isRetryableLookupError = true
-                )
+            if (!hasScheduleMetadata) {
+                return computeLegacyOrRetryableSchedule()
             }
             if (days.length == 7 && days.contains('1')) {
                 val nextInterval = computeNextOccurrenceIntervalMillis(
@@ -384,43 +475,7 @@ object AlarmUtils {
         }
 
         if (!hasScheduleMetadata) {
-            if (isMetadataLookupError) {
-                return SharedBootSchedule(
-                    intervalToAlarm = -1L,
-                    scheduledTriggerAtMs = -1L,
-                    shouldClearCache = false,
-                    shouldPersistTriggerAtMs = false,
-                    isRetryableLookupError = true
-                )
-            }
-            // Preserve accepted legacy alarms (only ID + HH:mm, no trigger timestamp or metadata)
-            // across app upgrades until Flutter opens and refreshes full metadata.
-            val legacyHourMinute = parseHourMinute(fallbackAlarmTime)
-            if (legacyHourMinute != null) {
-                val legacyInterval = computeZoneIntervalMillis(
-                    tz = localTimeZone,
-                    hour = legacyHourMinute.first,
-                    minute = legacyHourMinute.second,
-                    days = "0000000",
-                    alarmDate = null,
-                    ringOn = 0,
-                    nowMillis = nowMillis
-                )
-                if (legacyInterval != null && legacyInterval > 0L) {
-                    return SharedBootSchedule(
-                        intervalToAlarm = legacyInterval,
-                        scheduledTriggerAtMs = nowMillis + legacyInterval,
-                        shouldClearCache = false,
-                        shouldPersistTriggerAtMs = true
-                    )
-                }
-            }
-            return SharedBootSchedule(
-                intervalToAlarm = -1L,
-                scheduledTriggerAtMs = -1L,
-                shouldClearCache = true,
-                shouldPersistTriggerAtMs = false
-            )
+            return computeLegacyOrRetryableSchedule()
         }
 
         val nextInterval = computeNextOccurrenceIntervalMillis(
@@ -461,20 +516,33 @@ object AlarmUtils {
         fallbackAlarmTime: String,
         nowMillis: Long = System.currentTimeMillis()
     ): SharedBootSchedule {
-        val triggerAtMs = sharedPreferences.getLong(PREF_SHARED_ALARM_TRIGGER_AT_MS, -1L)
-        var days = sharedPreferences.getString(PREF_SHARED_ALARM_DAYS, null)
-        var alarmDate = sharedPreferences.getString(PREF_SHARED_ALARM_DATE, null)
-        var ringOn = if (sharedPreferences.getBoolean(PREF_SHARED_ALARM_RING_ON, false)) 1 else 0
-        var isTimezoneEnabled =
-            if (sharedPreferences.getBoolean(PREF_SHARED_ALARM_IS_TZ_ENABLED, false)) 1 else 0
-        var timezoneId = sharedPreferences.getString(PREF_SHARED_ALARM_TZ_ID, "") ?: ""
-        var targetAlarmTime = sharedPreferences.getString(PREF_SHARED_ALARM_TARGET_TIME, null)
-        var targetAlarmDate = sharedPreferences.getString(PREF_SHARED_ALARM_TARGET_DATE, null)
-        val mainAlarmTime = sharedPreferences.getString(PREF_SHARED_ALARM_MAIN_TIME, null)
-        val offsetMinutes = sharedPreferences.getInt(PREF_SHARED_ALARM_OFFSET_MINUTES, 0)
-        val isOffsetBefore =
-            sharedPreferences.getBoolean(PREF_SHARED_ALARM_OFFSET_BEFORE, true)
-        var hasScheduleMetadata = days != null && days.length == 7
+        var triggerAtMs = -1L
+        var days: String? = null
+        var alarmDate: String? = null
+        var ringOn = 0
+        var isTimezoneEnabled = 0
+        var timezoneId = ""
+        var targetAlarmTime: String? = null
+        var targetAlarmDate: String? = null
+        var mainAlarmTime: String? = null
+        var offsetMinutes = 0
+        var isOffsetBefore = true
+        synchronized(sharedCacheLock) {
+            triggerAtMs = sharedPreferences.getLong(PREF_SHARED_ALARM_TRIGGER_AT_MS, -1L)
+            days = sharedPreferences.getString(PREF_SHARED_ALARM_DAYS, null)
+            alarmDate = sharedPreferences.getString(PREF_SHARED_ALARM_DATE, null)
+            ringOn = if (sharedPreferences.getBoolean(PREF_SHARED_ALARM_RING_ON, false)) 1 else 0
+            isTimezoneEnabled =
+                if (sharedPreferences.getBoolean(PREF_SHARED_ALARM_IS_TZ_ENABLED, false)) 1 else 0
+            timezoneId = sharedPreferences.getString(PREF_SHARED_ALARM_TZ_ID, "") ?: ""
+            targetAlarmTime = sharedPreferences.getString(PREF_SHARED_ALARM_TARGET_TIME, null)
+            targetAlarmDate = sharedPreferences.getString(PREF_SHARED_ALARM_TARGET_DATE, null)
+            mainAlarmTime = sharedPreferences.getString(PREF_SHARED_ALARM_MAIN_TIME, null)
+            offsetMinutes = sharedPreferences.getInt(PREF_SHARED_ALARM_OFFSET_MINUTES, 0)
+            isOffsetBefore =
+                sharedPreferences.getBoolean(PREF_SHARED_ALARM_OFFSET_BEFORE, true)
+        }
+        var hasScheduleMetadata = days != null && days!!.length == 7
         var metadataLookupFailed = false
 
         if (!hasScheduleMetadata && sharedAlarmId.isNotEmpty()) {
@@ -483,7 +551,7 @@ object AlarmUtils {
                 val db = dbHelper.readableDatabase
                 db.rawQuery(
                     """
-                    SELECT days, alarmDate, ringOn, isTimezoneEnabled, timezoneId, targetAlarmTime, targetAlarmDate
+                    SELECT days, alarmDate, mainAlarmTime, ringOn, isTimezoneEnabled, timezoneId, targetAlarmTime, targetAlarmDate
                     FROM alarms
                     WHERE firestoreId = ? OR alarmID = ?
                     LIMIT 1
@@ -495,6 +563,10 @@ object AlarmUtils {
                         if (daysIdx >= 0) days = cursor.getString(daysIdx)
                         val dateIdx = cursor.getColumnIndex("alarmDate")
                         if (dateIdx >= 0) alarmDate = cursor.getString(dateIdx)
+                        val mainTimeIdx = cursor.getColumnIndex("mainAlarmTime")
+                        if (mainTimeIdx >= 0 && mainAlarmTime.isNullOrBlank()) {
+                            mainAlarmTime = cursor.getString(mainTimeIdx)
+                        }
                         val ringOnIdx = cursor.getColumnIndex("ringOn")
                         if (ringOnIdx >= 0) ringOn = cursor.getInt(ringOnIdx)
                         val tzEnIdx = cursor.getColumnIndex("isTimezoneEnabled")
@@ -536,10 +608,17 @@ object AlarmUtils {
         if (schedule.shouldPersistTriggerAtMs && schedule.scheduledTriggerAtMs > 0L) {
             val formattedTime = SimpleDateFormat("HH:mm", Locale.getDefault())
                 .format(Date(schedule.scheduledTriggerAtMs))
-            sharedPreferences.edit()
-                .putLong(PREF_SHARED_ALARM_TRIGGER_AT_MS, schedule.scheduledTriggerAtMs)
-                .putString("flutter.shared_alarm_time", formattedTime)
-                .apply()
+            synchronized(sharedCacheLock) {
+                val currentActive =
+                    sharedPreferences.getBoolean("flutter.has_active_shared_alarm", false)
+                val currentId = sharedPreferences.getString("flutter.shared_alarm_id", "") ?: ""
+                if (currentActive && currentId == sharedAlarmId) {
+                    sharedPreferences.edit()
+                        .putLong(PREF_SHARED_ALARM_TRIGGER_AT_MS, schedule.scheduledTriggerAtMs)
+                        .putString("flutter.shared_alarm_time", formattedTime)
+                        .apply()
+                }
+            }
         }
         return schedule
     }
@@ -606,40 +685,42 @@ object AlarmUtils {
         context: Context,
         expectedAlarmId: String? = null
     ): Boolean {
-        val sharedPreferences =
-            context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        val cachedId = sharedPreferences.getString("flutter.shared_alarm_id", "") ?: ""
-        if (!expectedAlarmId.isNullOrEmpty() && cachedId.isNotEmpty() && cachedId != expectedAlarmId) {
-            Log.d(
-                "AlarmUtils",
-                "Skipping shared alarm cache clear for $expectedAlarmId; cache holds $cachedId"
-            )
-            return false
+        synchronized(sharedCacheLock) {
+            val sharedPreferences =
+                context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            val cachedId = sharedPreferences.getString("flutter.shared_alarm_id", "") ?: ""
+            if (!expectedAlarmId.isNullOrEmpty() && cachedId.isNotEmpty() && cachedId != expectedAlarmId) {
+                Log.d(
+                    "AlarmUtils",
+                    "Skipping shared alarm cache clear for $expectedAlarmId; cache holds $cachedId"
+                )
+                return false
+            }
+            val editor = sharedPreferences.edit()
+            editor.putBoolean("flutter.has_active_shared_alarm", false)
+            editor.remove("flutter.shared_alarm_time")
+            editor.remove("flutter.shared_alarm_id")
+            editor.remove(PREF_SHARED_ALARM_TRIGGER_AT_MS)
+            editor.remove(PREF_SHARED_ALARM_DAYS)
+            editor.remove(PREF_SHARED_ALARM_DATE)
+            editor.remove(PREF_SHARED_ALARM_RING_ON)
+            editor.remove(PREF_SHARED_ALARM_IS_TZ_ENABLED)
+            editor.remove(PREF_SHARED_ALARM_TZ_ID)
+            editor.remove(PREF_SHARED_ALARM_TARGET_TIME)
+            editor.remove(PREF_SHARED_ALARM_TARGET_DATE)
+            editor.remove(PREF_SHARED_ALARM_MAIN_TIME)
+            editor.remove(PREF_SHARED_ALARM_OFFSET_MINUTES)
+            editor.remove(PREF_SHARED_ALARM_OFFSET_BEFORE)
+            editor.remove("flutter.shared_alarm_activity")
+            editor.remove("flutter.shared_alarm_location")
+            editor.remove("flutter.shared_alarm_location_data")
+            editor.remove("flutter.shared_alarm_location_condition")
+            editor.remove("flutter.shared_alarm_weather")
+            editor.remove("flutter.shared_alarm_weather_types")
+            editor.remove("flutter.shared_alarm_weather_condition")
+            editor.apply()
+            return true
         }
-        val editor = sharedPreferences.edit()
-        editor.putBoolean("flutter.has_active_shared_alarm", false)
-        editor.remove("flutter.shared_alarm_time")
-        editor.remove("flutter.shared_alarm_id")
-        editor.remove(PREF_SHARED_ALARM_TRIGGER_AT_MS)
-        editor.remove(PREF_SHARED_ALARM_DAYS)
-        editor.remove(PREF_SHARED_ALARM_DATE)
-        editor.remove(PREF_SHARED_ALARM_RING_ON)
-        editor.remove(PREF_SHARED_ALARM_IS_TZ_ENABLED)
-        editor.remove(PREF_SHARED_ALARM_TZ_ID)
-        editor.remove(PREF_SHARED_ALARM_TARGET_TIME)
-        editor.remove(PREF_SHARED_ALARM_TARGET_DATE)
-        editor.remove(PREF_SHARED_ALARM_MAIN_TIME)
-        editor.remove(PREF_SHARED_ALARM_OFFSET_MINUTES)
-        editor.remove(PREF_SHARED_ALARM_OFFSET_BEFORE)
-        editor.remove("flutter.shared_alarm_activity")
-        editor.remove("flutter.shared_alarm_location")
-        editor.remove("flutter.shared_alarm_location_data")
-        editor.remove("flutter.shared_alarm_location_condition")
-        editor.remove("flutter.shared_alarm_weather")
-        editor.remove("flutter.shared_alarm_weather_types")
-        editor.remove("flutter.shared_alarm_weather_condition")
-        editor.apply()
-        return true
     }
 
     fun recordIgnoredAlarmOccurrence(

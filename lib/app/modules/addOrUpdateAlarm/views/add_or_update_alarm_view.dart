@@ -1123,6 +1123,14 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                         alarmDate: persistence.date
                                             .toString()
                                             .substring(0, 11),
+                                        mainAlarmDate: controller
+                                                .isSharedAlarmEnabled.value
+                                            ? DateTime(
+                                                persistence.baseDateTime.year,
+                                                persistence.baseDateTime.month,
+                                                persistence.baseDateTime.day,
+                                              ).toString().substring(0, 11)
+                                            : null,
                                         profile: controller.homeController
                                             .selectedProfile.value,
                                         isGuardian:

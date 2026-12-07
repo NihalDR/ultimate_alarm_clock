@@ -997,12 +997,33 @@ class HomeController extends GetxController {
       targetAlarm.firestoreId,
       targetAlarm.alarmTime,
     );
+    _scheduleSharedDisableRetry(
+      currentUser,
+      targetAlarm,
+      repairFirestoreOnly: outcome.sqliteCommitted,
+      repairSqliteOnly: outcome.firestoreCommitted,
+      onSettled: onRetrySettled,
+    );
+    return targetId.isNotEmpty ? targetId : null;
+  }
+
+  void _scheduleSharedDisableRetry(
+    UserModel? currentUser,
+    AlarmModel targetAlarm, {
+    required bool repairFirestoreOnly,
+    required bool repairSqliteOnly,
+    int remainingAttempts = 2,
+    Future<void> Function()? onSettled,
+  }) {
+    if (remainingAttempts <= 0) {
+      return;
+    }
     Future.delayed(const Duration(seconds: 5), () async {
       final retryOutcome = await FirestoreDb.retryIgnoreSharedAlarmForUser(
         currentUser,
         targetAlarm,
-        repairFirestoreOnly: outcome.sqliteCommitted,
-        repairSqliteOnly: outcome.firestoreCommitted,
+        repairFirestoreOnly: repairFirestoreOnly,
+        repairSqliteOnly: repairSqliteOnly,
       );
       if (retryOutcome.conflicted) {
         clearIgnoredSharedAlarm(targetAlarm.firestoreId);
@@ -1016,13 +1037,70 @@ class HomeController extends GetxController {
         await clearSharedAlarmCache(alarmId: targetAlarm.firestoreId);
       }
       if (retryOutcome.persisted || retryOutcome.conflicted) {
-        if (onRetrySettled != null) {
-          await onRetrySettled();
+        if (onSettled != null) {
+          await onSettled();
         }
         await refreshUpcomingAlarms();
+        return;
       }
+      _scheduleSharedDisableRetry(
+        currentUser,
+        targetAlarm,
+        repairFirestoreOnly: retryOutcome.sqliteCommitted,
+        repairSqliteOnly: retryOutcome.firestoreCommitted,
+        remainingAttempts: remainingAttempts - 1,
+        onSettled: onSettled,
+      );
     });
-    return targetId.isNotEmpty ? targetId : null;
+  }
+
+  /// Repairs a half-committed shared ignore (Firestore dismissed, SQLite mirror
+  /// still enabled) before allowing a replayed background ignore event to acknowledge.
+  static Future<bool> reconcilePendingSharedDisableReplay({
+    required String alarmId,
+    required int? scheduledTriggerAtMs,
+    required Future<bool> Function(String alarmId) hasEnabledSqliteRow,
+    required Future<({AlarmModel alarm, bool isDismissedForUser})?> Function(
+      String alarmId,
+    ) findRemoteSharedAlarm,
+    required Future<
+            ({
+              bool firestoreCommitted,
+              bool sqliteCommitted,
+              bool persisted,
+              bool conflicted,
+            })>
+        Function(AlarmModel expectedSnapshot) retryRepairSqlite,
+    required void Function(AlarmModel expectedSnapshot) scheduleSqliteRetry,
+    Future<void> Function(AlarmModel expectedSnapshot)? onRepaired,
+  }) async {
+    final sqliteStillEnabled = await hasEnabledSqliteRow(alarmId);
+    if (!sqliteStillEnabled) {
+      return true;
+    }
+    final remote = await findRemoteSharedAlarm(alarmId);
+    if (remote == null || !remote.isDismissedForUser) {
+      return true;
+    }
+    final remoteAlarm = remote.alarm;
+    if (scheduledTriggerAtMs == null ||
+        scheduledTriggerAtMs <= 0 ||
+        !Utils.isScheduledTriggerValid(
+          remoteAlarm,
+          scheduledTriggerAtMs: scheduledTriggerAtMs,
+          requireEnabled: false,
+        )) {
+      return true;
+    }
+    final retryOutcome = await retryRepairSqlite(remoteAlarm);
+    if (retryOutcome.persisted || retryOutcome.conflicted) {
+      if (retryOutcome.persisted && onRepaired != null) {
+        await onRepaired(remoteAlarm);
+      }
+      return true;
+    }
+    scheduleSqliteRetry(remoteAlarm);
+    return false;
   }
 
   /// Repairs a half-committed local disable (Isar disabled, SQLite still enabled)
@@ -1139,6 +1217,48 @@ class HomeController extends GetxController {
           } catch (e) {
             debugPrint(
               'Retaining native ignored event for $alarmId due to SQLite repair check error: $e',
+            );
+            return false;
+          }
+        } else if (decision.shouldAcknowledge && isSharedAlarm) {
+          try {
+            final currentUser = userModel.value ??
+                await SecureStorageProvider().retrieveUserModel();
+            final shouldAcknowledge =
+                await reconcilePendingSharedDisableReplay(
+              alarmId: alarmId,
+              scheduledTriggerAtMs: scheduledTriggerAtMs,
+              hasEnabledSqliteRow: FirestoreDb.hasEnabledSharedSqliteAlarm,
+              findRemoteSharedAlarm: (id) =>
+                  FirestoreDb.findSharedAlarmById(currentUser, id),
+              retryRepairSqlite: (expectedSnapshot) =>
+                  FirestoreDb.retryIgnoreSharedAlarmForUser(
+                currentUser,
+                expectedSnapshot,
+                repairSqliteOnly: true,
+              ),
+              scheduleSqliteRetry: (expectedSnapshot) =>
+                  _scheduleSharedDisableRetry(
+                currentUser,
+                expectedSnapshot,
+                repairFirestoreOnly: false,
+                repairSqliteOnly: true,
+                onSettled: () => _acknowledgePendingIgnoredAlarm(
+                  alarmId,
+                  isSharedAlarm,
+                  triggerMs,
+                ),
+              ),
+              onRepaired: (expectedSnapshot) => clearSharedAlarmCache(
+                alarmId: expectedSnapshot.firestoreId ?? alarmId,
+              ),
+            );
+            if (!shouldAcknowledge) {
+              return false;
+            }
+          } catch (e) {
+            debugPrint(
+              'Retaining native ignored event for shared alarm $alarmId due to SQLite repair check error: $e',
             );
             return false;
           }

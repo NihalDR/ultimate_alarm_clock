@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:ultimate_alarm_clock/app/data/models/alarm_model.dart';
@@ -357,6 +358,12 @@ class FirestoreDb {
       payload['alarmTime'] = alarmRecord.mainAlarmTime!;
       payload['minutesSinceMidnight'] = Utils.timeOfDayToInt(mainTime);
     }
+    if (alarmRecord.isSharedAlarmEnabled &&
+        alarmRecord.mainAlarmDate != null &&
+        alarmRecord.mainAlarmDate!.isNotEmpty) {
+      payload['alarmDate'] = alarmRecord.mainAlarmDate!;
+      payload['mainAlarmDate'] = alarmRecord.mainAlarmDate!;
+    }
     if (liveData == null) {
       return payload;
     }
@@ -501,10 +508,30 @@ class FirestoreDb {
     return AlarmModel.fromMap(canonicalPayload);
   }
 
+  static String? _resolveLocalMirrorUserId({String? explicitUserId}) {
+    if (explicitUserId != null && explicitUserId.isNotEmpty) {
+      return explicitUserId;
+    }
+    if (Get.isRegistered<HomeController>()) {
+      final homeUserId = Get.find<HomeController>().userModel.value?.id;
+      if (homeUserId != null && homeUserId.isNotEmpty) {
+        return homeUserId;
+      }
+    }
+    if (Firebase.apps.isNotEmpty) {
+      final authUid = _firebaseAuthInstance.currentUser?.uid;
+      if (authUid != null && authUid.isNotEmpty) {
+        return authUid;
+      }
+    }
+    return null;
+  }
+
   static bool matchesRemoteSharedAlarmDocument(
     Map<String, dynamic> liveData,
-    AlarmModel alarmRecord,
-  ) {
+    AlarmModel alarmRecord, {
+    String? currentUserId,
+  }) {
     final liveMap = Map<String, dynamic>.from(liveData);
     liveMap.putIfAbsent(
       'firestoreId',
@@ -513,14 +540,21 @@ class FirestoreDb {
     liveMap.putIfAbsent('alarmID', () => alarmRecord.alarmID);
     final liveAlarm = AlarmModel.fromMap(liveMap);
     final canonicalRecord = canonicalSharedAlarmRecord(alarmRecord);
+    if (canonicalRecord.isEnabled &&
+        currentUserId != null &&
+        currentUserId.isNotEmpty &&
+        isRawDataDismissedByUser(liveData, currentUserId)) {
+      return false;
+    }
     return liveAlarm.isEnabled == canonicalRecord.isEnabled &&
         liveAlarm.label == canonicalRecord.label &&
         Utils.hasMatchingAlarmSchedule(liveAlarm, canonicalRecord);
   }
 
   static Future<bool> _isRemoteSharedAlarmMatching(
-    AlarmModel alarmRecord,
-  ) async {
+    AlarmModel alarmRecord, {
+    String? currentUserId,
+  }) async {
     final docId = alarmRecord.firestoreId;
     if (docId == null || docId.isEmpty) {
       return true;
@@ -531,7 +565,11 @@ class FirestoreDb {
       return false;
     }
     final rawData = snapshot.data() as Map<String, dynamic>? ?? {};
-    return matchesRemoteSharedAlarmDocument(rawData, alarmRecord);
+    return matchesRemoteSharedAlarmDocument(
+      rawData,
+      alarmRecord,
+      currentUserId: currentUserId,
+    );
   }
 
   static String _sharedSerializationKey(AlarmModel alarmRecord) {
@@ -545,6 +583,7 @@ class FirestoreDb {
     AlarmModel alarmRecord, {
     required int expectedGeneration,
     int remainingAttempts = 2,
+    String? mirrorUserId,
   }) {
     if (remainingAttempts <= 0) {
       return;
@@ -556,7 +595,10 @@ class FirestoreDb {
         () => executeSharedMirrorRepair(
           expectedGeneration: expectedGeneration,
           currentGeneration: () => _sqliteMirrorGenerations[lockKey] ?? 0,
-          isRemoteMatching: () => _isRemoteSharedAlarmMatching(alarmRecord),
+          isRemoteMatching: () => _isRemoteSharedAlarmMatching(
+            alarmRecord,
+            currentUserId: mirrorUserId,
+          ),
           writeSqlite: () => _writeSharedAlarmToSqlite(alarmRecord),
         ),
       );
@@ -565,13 +607,20 @@ class FirestoreDb {
           alarmRecord,
           expectedGeneration: expectedGeneration,
           remainingAttempts: remainingAttempts - 1,
+          mirrorUserId: mirrorUserId,
         );
       }
     });
   }
 
-  static Future<void> updateAlarm(String? userId, AlarmModel alarmRecord) async {
+  static Future<void> updateAlarm(
+    String? userId,
+    AlarmModel alarmRecord, {
+    String? mirrorUserId,
+  }) async {
     final lockKey = _sharedSerializationKey(alarmRecord);
+    final resolvedMirrorUserId =
+        _resolveLocalMirrorUserId(explicitUserId: mirrorUserId);
     int expectedGeneration = 0;
     final sqliteSynced = await IsarDb.serializedAlarmWrite(
       lockKey,
@@ -598,8 +647,55 @@ class FirestoreDb {
       _scheduleSharedMirrorRepair(
         alarmRecord,
         expectedGeneration: expectedGeneration,
+        mirrorUserId: resolvedMirrorUserId,
       );
     }
+  }
+
+  static Future<bool> hasEnabledSharedSqliteAlarm(String alarmId) async {
+    if (alarmId.isEmpty) {
+      return false;
+    }
+    final sql = await FirestoreDb().getSQLiteDatabase();
+    final rows = await sql!.query(
+      'alarms',
+      columns: ['alarmID'],
+      where: '(alarmID = ? OR firestoreId = ?) AND isEnabled = 1',
+      whereArgs: [alarmId, alarmId],
+    );
+    return rows.isNotEmpty;
+  }
+
+  static Future<({AlarmModel alarm, bool isDismissedForUser})?>
+      findSharedAlarmById(UserModel? user, String alarmId) async {
+    if (alarmId.isEmpty) {
+      return null;
+    }
+    DocumentSnapshot<Object?>? doc;
+    final direct =
+        await _firebaseFirestore.collection('sharedAlarms').doc(alarmId).get();
+    if (direct.exists) {
+      doc = direct;
+    } else {
+      final query = await _firebaseFirestore
+          .collection('sharedAlarms')
+          .where('alarmID', isEqualTo: alarmId)
+          .limit(1)
+          .get();
+      if (query.docs.isNotEmpty) {
+        doc = query.docs.first;
+      }
+    }
+    if (doc == null || !doc.exists) {
+      return null;
+    }
+    final alarm = AlarmModel.fromDocumentSnapshot(
+      documentSnapshot: doc,
+      user: user,
+    );
+    final isDismissedForUser = !alarm.isEnabled ||
+        (user != null && user.id.isNotEmpty && isDocDismissedByUser(doc, user.id));
+    return (alarm: alarm, isDismissedForUser: isDismissedForUser);
   }
 
   static ({String where, List<Object?> args}) _sharedAlarmSqlitePredicate(

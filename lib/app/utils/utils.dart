@@ -765,11 +765,19 @@ class Utils {
       }
     }
 
-    final startOffset =
-        (alarm.memberOffsetMinutes > 0 && !alarm.memberOffsetBefore) ? -2 : 0;
+    final dayCount = alarm.days.length;
+    final maxDayShift = alarm.memberOffsetMinutes > 0
+        ? (alarm.memberOffsetMinutes + 1439) ~/ 1440 + 1
+        : 0;
+    final startOffset = (alarm.memberOffsetMinutes > 0 && !alarm.memberOffsetBefore)
+        ? -maxDayShift
+        : 0;
+    final endOffset = (alarm.memberOffsetMinutes > 0 && alarm.memberOffsetBefore)
+        ? dayCount + maxDayShift
+        : dayCount + 1;
 
     if (!hasRepeatDays || alarm.days.every((day) => day)) {
-      for (int offset = startOffset; offset <= 2; offset++) {
+      for (int offset = startOffset; offset <= 2 + maxDayShift; offset++) {
         final candidate = _applyMemberOffsetTz(
           tz.TZDateTime(
             targetLocation,
@@ -787,8 +795,7 @@ class Utils {
       }
     }
 
-    final dayCount = alarm.days.length;
-    for (int i = startOffset; i <= dayCount + 1; i++) {
+    for (int i = startOffset; i <= endOffset; i++) {
       final candidateDate = DateTime(
         targetToday.year,
         targetToday.month,
@@ -900,12 +907,6 @@ class Utils {
           referenceDate.month,
           referenceDate.day,
         );
-        final alarmDateUtc = DateTime.utc(
-          parsedDate.year,
-          parsedDate.month,
-          parsedDate.day,
-        );
-        final dateDaysDiff = alarmDateUtc.difference(todayUtc).inDays;
         // For local shared-alarm dated overrides, alarmDate and alarmTime already
         // hold the member's shifted effective date and wall-clock time.
         final datedHour = alarm.minutesSinceMidnight >= 0
@@ -914,7 +915,7 @@ class Utils {
         final datedMinute = alarm.minutesSinceMidnight >= 0
             ? alarm.minutesSinceMidnight % 60
             : mainTime.minute;
-        final datedOccurrence = hasLocalTz
+        var datedOccurrence = hasLocalTz
             ? tz.TZDateTime(
                 tz.getLocation(localTimezoneId),
                 parsedDate.year,
@@ -930,7 +931,21 @@ class Utils {
                 datedHour,
                 datedMinute,
               );
-        if ((dateDaysDiff > 0 && (alarm.ringOn || !hasRepeatDays)) ||
+        final unshiftedLocalDatedBase = alarm.memberOffsetMinutes != 0 &&
+            alarm.mainAlarmDate != null &&
+            alarm.mainAlarmDate!.isNotEmpty &&
+            alarm.alarmDate == alarm.mainAlarmDate &&
+            alarm.alarmTime == alarm.mainAlarmTime!;
+        if (unshiftedLocalDatedBase) {
+          datedOccurrence = _applyMemberOffsetLocal(datedOccurrence, alarm);
+        }
+        final datedDayUtc = DateTime.utc(
+          datedOccurrence.year,
+          datedOccurrence.month,
+          datedOccurrence.day,
+        );
+        final effectiveDateDaysDiff = datedDayUtc.difference(todayUtc).inDays;
+        if ((effectiveDateDaysDiff > 0 && (alarm.ringOn || !hasRepeatDays)) ||
             alarm.ringOn) {
           if (isEligible(datedOccurrence)) {
             return datedOccurrence;
@@ -938,11 +953,21 @@ class Utils {
         }
       }
 
+      final maxDayShift = alarm.memberOffsetMinutes > 0
+          ? (alarm.memberOffsetMinutes + 1439) ~/ 1440 + 1
+          : 0;
       final startOffset =
-          (alarm.memberOffsetMinutes > 0 && !alarm.memberOffsetBefore) ? -2 : 0;
+          (alarm.memberOffsetMinutes > 0 && !alarm.memberOffsetBefore)
+              ? -maxDayShift
+              : 0;
+      final dayCount = alarm.days.length;
+      final endOffset =
+          (alarm.memberOffsetMinutes > 0 && alarm.memberOffsetBefore)
+              ? dayCount + maxDayShift
+              : dayCount + 1;
 
       if (!hasRepeatDays || alarm.days.every((day) => day)) {
-        for (int offset = startOffset; offset <= 2; offset++) {
+        for (int offset = startOffset; offset <= 2 + maxDayShift; offset++) {
           final shifted = _applyMemberOffsetLocal(
             buildLocal(
               referenceDate.year,
@@ -957,8 +982,7 @@ class Utils {
         }
       }
 
-      final dayCount = alarm.days.length;
-      for (int i = startOffset; i <= dayCount + 1; i++) {
+      for (int i = startOffset; i <= endOffset; i++) {
         final candidateDate = DateTime(
           referenceDate.year,
           referenceDate.month,
@@ -981,9 +1005,17 @@ class Utils {
       }
     }
 
+    final localNow = (localTimezoneId != null &&
+            localTimezoneId.isNotEmpty &&
+            !interpretNowAsWallClock)
+        ? tz.TZDateTime.fromMillisecondsSinceEpoch(
+            tz.getLocation(localTimezoneId),
+            currentTime.millisecondsSinceEpoch,
+          )
+        : currentTime;
     final daysUntil = _daysUntilNextOccurrence(
       alarm,
-      currentTime,
+      localNow,
       treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
     );
     final normalizedMinutes =
@@ -991,17 +1023,17 @@ class Utils {
     if (localTimezoneId != null && localTimezoneId.isNotEmpty) {
       return tz.TZDateTime(
         tz.getLocation(localTimezoneId),
-        currentTime.year,
-        currentTime.month,
-        currentTime.day + daysUntil,
+        localNow.year,
+        localNow.month,
+        localNow.day + daysUntil,
         normalizedMinutes ~/ 60,
         normalizedMinutes % 60,
       );
     }
     return DateTime(
-      currentTime.year,
-      currentTime.month,
-      currentTime.day + daysUntil,
+      localNow.year,
+      localNow.month,
+      localNow.day + daysUntil,
       normalizedMinutes ~/ 60,
       normalizedMinutes % 60,
     );
@@ -1020,6 +1052,22 @@ class Utils {
     final currentTime = now ?? DateTime.now();
     final interpretAsWallClock =
         now != null && now is! tz.TZDateTime && !now.isUtc;
+    return _getMinutesUntilNextOccurrence(
+      alarm,
+      currentTime: currentTime,
+      interpretAsWallClock: interpretAsWallClock,
+      treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+      localTimezoneId: localTimezoneId,
+    );
+  }
+
+  static int _getMinutesUntilNextOccurrence(
+    AlarmModel alarm, {
+    required DateTime currentTime,
+    required bool interpretAsWallClock,
+    bool treatCurrentMinuteAsPassed = false,
+    String? localTimezoneId,
+  }) {
     final targetBase = _parseTargetScheduleBase(alarm);
     if (targetBase != null) {
       try {
@@ -1100,6 +1148,22 @@ class Utils {
     final currentTime = now ?? DateTime.now();
     final interpretAsWallClock =
         now != null && now is! tz.TZDateTime && !now.isUtc;
+    return _getNextOccurrenceDateTime(
+      alarm,
+      currentTime: currentTime,
+      interpretAsWallClock: interpretAsWallClock,
+      treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+      localTimezoneId: localTimezoneId,
+    );
+  }
+
+  static DateTime _getNextOccurrenceDateTime(
+    AlarmModel alarm, {
+    required DateTime currentTime,
+    required bool interpretAsWallClock,
+    bool treatCurrentMinuteAsPassed = false,
+    String? localTimezoneId,
+  }) {
     final targetBase = _parseTargetScheduleBase(alarm);
     if (targetBase != null) {
       try {
@@ -1165,10 +1229,13 @@ class Utils {
     String? localTimezoneId,
   }) {
     final currentTime = now ?? DateTime.now();
+    final interpretAsWallClock =
+        now != null && now is! tz.TZDateTime && !now.isUtc;
     if (localTimezoneId != null && localTimezoneId.isNotEmpty) {
-      final mins = getMinutesUntilNextOccurrence(
+      final mins = _getMinutesUntilNextOccurrence(
         alarm,
-        now: currentTime,
+        currentTime: currentTime,
+        interpretAsWallClock: interpretAsWallClock,
         treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
         localTimezoneId: localTimezoneId,
       );
@@ -1176,9 +1243,10 @@ class Utils {
         mins < 0 ? Duration.zero : Duration(minutes: mins),
       );
     }
-    final nextOccurrence = getNextOccurrenceDateTime(
+    final nextOccurrence = _getNextOccurrenceDateTime(
       alarm,
-      now: currentTime,
+      currentTime: currentTime,
+      interpretAsWallClock: interpretAsWallClock,
       treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
     );
     final difference = nextOccurrence.difference(currentTime);
@@ -1324,29 +1392,38 @@ class Utils {
       final datedMinute = alarm.minutesSinceMidnight >= 0
           ? alarm.minutesSinceMidnight % 60
           : 0;
-      final datedOccurrence = DateTime(
+      var datedOccurrence = DateTime(
         parsedDate.year,
         parsedDate.month,
         parsedDate.day,
         datedHour,
         datedMinute,
       );
+      final unshiftedLocalDatedBase = useMainLocal &&
+          alarm.mainAlarmDate != null &&
+          alarm.mainAlarmDate!.isNotEmpty &&
+          alarm.alarmDate == alarm.mainAlarmDate &&
+          alarm.alarmTime == alarm.mainAlarmTime!;
+      if (unshiftedLocalDatedBase) {
+        datedOccurrence = _applyMemberOffsetLocal(datedOccurrence, alarm);
+      }
       if (!currentTime.isBefore(datedOccurrence)) {
         final elapsed = currentTime.difference(datedOccurrence).inMinutes;
         if (elapsed <= maxLookbackMinutes) {
           return elapsed;
         }
       }
-      if (!hasRepeatDays) {
-        return null;
-      }
     }
 
     final baseLocalTime = useMainLocal
         ? stringToTimeOfDay(alarm.mainAlarmTime!)
         : TimeOfDay(
-            hour: alarm.minutesSinceMidnight ~/ 60,
-            minute: alarm.minutesSinceMidnight % 60,
+            hour: alarm.minutesSinceMidnight >= 0
+                ? alarm.minutesSinceMidnight ~/ 60
+                : 0,
+            minute: alarm.minutesSinceMidnight >= 0
+                ? alarm.minutesSinceMidnight % 60
+                : 0,
           );
 
     for (int dayOffset = -1; dayOffset <= 2; dayOffset++) {
@@ -1443,6 +1520,24 @@ class Utils {
         (alarm.mainAlarmTime != null && alarm.mainAlarmTime!.isNotEmpty)
             ? alarm.mainAlarmTime!
             : (alarm.isSharedAlarmEnabled ? alarm.alarmTime : '');
+    final effectiveMainDate =
+        (alarm.mainAlarmDate != null && alarm.mainAlarmDate!.isNotEmpty)
+            ? alarm.mainAlarmDate!
+            : alarm.alarmDate;
+    final effectiveAlarmTime = (!includeMemberOffsets &&
+            alarm.memberOffsetMinutes != 0 &&
+            effectiveMainTime.isNotEmpty)
+        ? effectiveMainTime
+        : alarm.alarmTime;
+    final effectiveAlarmMinutes = (!includeMemberOffsets &&
+            alarm.memberOffsetMinutes != 0 &&
+            effectiveMainTime.isNotEmpty)
+        ? timeOfDayToInt(stringToTimeOfDay(effectiveMainTime))
+        : alarm.minutesSinceMidnight;
+    final effectiveAlarmDate = (!includeMemberOffsets &&
+            alarm.memberOffsetMinutes != 0)
+        ? effectiveMainDate
+        : alarm.alarmDate;
     final effectiveTargetTime = includeMemberOffsets
         ? (alarm.targetAlarmTime ?? '')
         : (alarm.mainTargetAlarmTime ?? alarm.targetAlarmTime ?? '');
@@ -1450,9 +1545,9 @@ class Utils {
         ? (alarm.targetAlarmDate ?? '')
         : (alarm.mainTargetAlarmDate ?? alarm.targetAlarmDate ?? '');
     return [
-      alarm.alarmTime,
-      alarm.minutesSinceMidnight,
-      alarm.alarmDate,
+      effectiveAlarmTime,
+      effectiveAlarmMinutes,
+      effectiveAlarmDate,
       alarm.ringOn,
       alarm.isSharedAlarmEnabled,
       alarm.isTimezoneEnabled,

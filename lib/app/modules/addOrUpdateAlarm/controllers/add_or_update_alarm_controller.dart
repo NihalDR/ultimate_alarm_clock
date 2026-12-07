@@ -1842,6 +1842,13 @@ class AddOrUpdateAlarmController extends GetxController {
       showMotivationalQuote: showMotivationalQuote.value,
       activityMonitor: isActivityMonitorenabled.value,
       alarmDate: persistence.date.toString().substring(0, 11),
+      mainAlarmDate: isSharedAlarmEnabled.value
+          ? DateTime(
+              persistence.baseDateTime.year,
+              persistence.baseDateTime.month,
+              persistence.baseDateTime.day,
+            ).toString().substring(0, 11)
+          : null,
       profile: homeController.selectedProfile.value,
       isGuardian: isGuardian.value,
       guardianTimer: guardianTimer.value,

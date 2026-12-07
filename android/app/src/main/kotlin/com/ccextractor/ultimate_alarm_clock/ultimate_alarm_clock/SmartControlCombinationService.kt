@@ -32,6 +32,7 @@ class SmartControlCombinationService : Service() {
     private var smartControlCombinationType = 0 // 0=AND, 1=OR
     private var isSharedAlarm = false
     private var alarmID = ""
+    private var scheduledTriggerAtMs = -1L
     private var isLocationEnabledFromIntent = false
     private var isWeatherEnabledFromIntent = false
     private var isActivityEnabledFromIntent = false
@@ -58,6 +59,7 @@ class SmartControlCombinationService : Service() {
     private fun handleSmartControlCombination(intent: Intent) {
         alarmID = intent.getStringExtra("alarmID") ?: ""
         isSharedAlarm = intent.getBooleanExtra("isSharedAlarm", false)
+        scheduledTriggerAtMs = intent.getLongExtra("scheduledTriggerAtMs", -1L)
         smartControlCombinationType = intent.getIntExtra("smartControlCombinationType", 0)
         
         isLocationEnabledFromIntent = intent.getBooleanExtra("isLocationEnabled", false)
@@ -236,6 +238,9 @@ class SmartControlCombinationService : Service() {
                 putExtra("alarmID", alarmID)
             }
             putExtra("isSharedAlarm", isSharedAlarm)
+            if (scheduledTriggerAtMs > 0L) {
+                putExtra("scheduledTriggerAtMs", scheduledTriggerAtMs)
+            }
         }
         
         startActivity(flutterIntent)
@@ -256,6 +261,12 @@ class SmartControlCombinationService : Service() {
     
     private fun cancelAlarm() {
         Log.d("SmartControlCombination", "Canceling alarm - smart control combination failed")
+        com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils.recordIgnoredAlarmOccurrence(
+            context = this,
+            alarmID = alarmID,
+            isSharedAlarm = isSharedAlarm,
+            scheduledTriggerAtMs = scheduledTriggerAtMs
+        )
         
         val logMessage = when (smartControlCombinationType) {
             0 -> "Alarm cancelled - NOT ALL smart control conditions passed"

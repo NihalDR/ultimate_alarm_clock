@@ -282,33 +282,43 @@ const AlarmModelSchema = CollectionSchema(
       name: r'sunriseIntensity',
       type: IsarType.double,
     ),
-    r'targetTimezoneOffset': PropertySchema(
+    r'targetAlarmDate': PropertySchema(
       id: 53,
+      name: r'targetAlarmDate',
+      type: IsarType.string,
+    ),
+    r'targetAlarmTime': PropertySchema(
+      id: 54,
+      name: r'targetAlarmTime',
+      type: IsarType.string,
+    ),
+    r'targetTimezoneOffset': PropertySchema(
+      id: 55,
       name: r'targetTimezoneOffset',
       type: IsarType.long,
     ),
     r'timezoneId': PropertySchema(
-      id: 54,
+      id: 56,
       name: r'timezoneId',
       type: IsarType.string,
     ),
     r'volMax': PropertySchema(
-      id: 55,
+      id: 57,
       name: r'volMax',
       type: IsarType.double,
     ),
     r'volMin': PropertySchema(
-      id: 56,
+      id: 58,
       name: r'volMin',
       type: IsarType.double,
     ),
     r'weatherConditionType': PropertySchema(
-      id: 57,
+      id: 59,
       name: r'weatherConditionType',
       type: IsarType.long,
     ),
     r'weatherTypes': PropertySchema(
-      id: 58,
+      id: 60,
       name: r'weatherTypes',
       type: IsarType.longList,
     )
@@ -369,6 +379,18 @@ int _alarmModelEstimateSize(
           bytesCount += value.length * 3;
         }
       }
+    }
+  }
+  {
+    final value = object.targetAlarmDate;
+    if (value != null) {
+      bytesCount += 3 + value.length * 3;
+    }
+  }
+  {
+    final value = object.targetAlarmTime;
+    if (value != null) {
+      bytesCount += 3 + value.length * 3;
     }
   }
   bytesCount += 3 + object.timezoneId.length * 3;
@@ -435,12 +457,14 @@ void _alarmModelSerialize(
   writer.writeLong(offsets[50], object.sunriseColorScheme);
   writer.writeLong(offsets[51], object.sunriseDuration);
   writer.writeDouble(offsets[52], object.sunriseIntensity);
-  writer.writeLong(offsets[53], object.targetTimezoneOffset);
-  writer.writeString(offsets[54], object.timezoneId);
-  writer.writeDouble(offsets[55], object.volMax);
-  writer.writeDouble(offsets[56], object.volMin);
-  writer.writeLong(offsets[57], object.weatherConditionType);
-  writer.writeLongList(offsets[58], object.weatherTypes);
+  writer.writeString(offsets[53], object.targetAlarmDate);
+  writer.writeString(offsets[54], object.targetAlarmTime);
+  writer.writeLong(offsets[55], object.targetTimezoneOffset);
+  writer.writeString(offsets[56], object.timezoneId);
+  writer.writeDouble(offsets[57], object.volMax);
+  writer.writeDouble(offsets[58], object.volMin);
+  writer.writeLong(offsets[59], object.weatherConditionType);
+  writer.writeLongList(offsets[60], object.weatherTypes);
 }
 
 AlarmModel _alarmModelDeserialize(
@@ -502,12 +526,14 @@ AlarmModel _alarmModelDeserialize(
     sunriseColorScheme: reader.readLong(offsets[50]),
     sunriseDuration: reader.readLong(offsets[51]),
     sunriseIntensity: reader.readDouble(offsets[52]),
-    targetTimezoneOffset: reader.readLongOrNull(offsets[53]) ?? 0,
-    timezoneId: reader.readStringOrNull(offsets[54]) ?? '',
-    volMax: reader.readDouble(offsets[55]),
-    volMin: reader.readDouble(offsets[56]),
-    weatherConditionType: reader.readLong(offsets[57]),
-    weatherTypes: reader.readLongList(offsets[58]) ?? [],
+    targetAlarmDate: reader.readStringOrNull(offsets[53]),
+    targetAlarmTime: reader.readStringOrNull(offsets[54]),
+    targetTimezoneOffset: reader.readLongOrNull(offsets[55]) ?? 0,
+    timezoneId: reader.readStringOrNull(offsets[56]) ?? '',
+    volMax: reader.readDouble(offsets[57]),
+    volMin: reader.readDouble(offsets[58]),
+    weatherConditionType: reader.readLong(offsets[59]),
+    weatherTypes: reader.readLongList(offsets[60]) ?? [],
   );
   object.firestoreId = reader.readStringOrNull(offsets[8]);
   object.isarId = id;
@@ -628,16 +654,20 @@ P _alarmModelDeserializeProp<P>(
     case 52:
       return (reader.readDouble(offset)) as P;
     case 53:
-      return (reader.readLongOrNull(offset) ?? 0) as P;
+      return (reader.readStringOrNull(offset)) as P;
     case 54:
-      return (reader.readStringOrNull(offset) ?? '') as P;
+      return (reader.readStringOrNull(offset)) as P;
     case 55:
-      return (reader.readDouble(offset)) as P;
+      return (reader.readLongOrNull(offset) ?? 0) as P;
     case 56:
-      return (reader.readDouble(offset)) as P;
+      return (reader.readStringOrNull(offset) ?? '') as P;
     case 57:
-      return (reader.readLong(offset)) as P;
+      return (reader.readDouble(offset)) as P;
     case 58:
+      return (reader.readDouble(offset)) as P;
+    case 59:
+      return (reader.readLong(offset)) as P;
+    case 60:
       return (reader.readLongList(offset) ?? []) as P;
     default:
       throw IsarError('Unknown property with id $propertyId');
@@ -4366,6 +4396,314 @@ extension AlarmModelQueryFilter
   }
 
   QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmDateIsNull() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(const FilterCondition.isNull(
+        property: r'targetAlarmDate',
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmDateIsNotNull() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(const FilterCondition.isNotNull(
+        property: r'targetAlarmDate',
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmDateEqualTo(
+    String? value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.equalTo(
+        property: r'targetAlarmDate',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmDateGreaterThan(
+    String? value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.greaterThan(
+        include: include,
+        property: r'targetAlarmDate',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmDateLessThan(
+    String? value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.lessThan(
+        include: include,
+        property: r'targetAlarmDate',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmDateBetween(
+    String? lower,
+    String? upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.between(
+        property: r'targetAlarmDate',
+        lower: lower,
+        includeLower: includeLower,
+        upper: upper,
+        includeUpper: includeUpper,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmDateStartsWith(
+    String value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.startsWith(
+        property: r'targetAlarmDate',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmDateEndsWith(
+    String value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.endsWith(
+        property: r'targetAlarmDate',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmDateContains(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.contains(
+        property: r'targetAlarmDate',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmDateMatches(String pattern, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.matches(
+        property: r'targetAlarmDate',
+        wildcard: pattern,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmDateIsEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.equalTo(
+        property: r'targetAlarmDate',
+        value: '',
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmDateIsNotEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.greaterThan(
+        property: r'targetAlarmDate',
+        value: '',
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmTimeIsNull() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(const FilterCondition.isNull(
+        property: r'targetAlarmTime',
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmTimeIsNotNull() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(const FilterCondition.isNotNull(
+        property: r'targetAlarmTime',
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmTimeEqualTo(
+    String? value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.equalTo(
+        property: r'targetAlarmTime',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmTimeGreaterThan(
+    String? value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.greaterThan(
+        include: include,
+        property: r'targetAlarmTime',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmTimeLessThan(
+    String? value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.lessThan(
+        include: include,
+        property: r'targetAlarmTime',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmTimeBetween(
+    String? lower,
+    String? upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.between(
+        property: r'targetAlarmTime',
+        lower: lower,
+        includeLower: includeLower,
+        upper: upper,
+        includeUpper: includeUpper,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmTimeStartsWith(
+    String value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.startsWith(
+        property: r'targetAlarmTime',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmTimeEndsWith(
+    String value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.endsWith(
+        property: r'targetAlarmTime',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmTimeContains(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.contains(
+        property: r'targetAlarmTime',
+        value: value,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmTimeMatches(String pattern, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.matches(
+        property: r'targetAlarmTime',
+        wildcard: pattern,
+        caseSensitive: caseSensitive,
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmTimeIsEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.equalTo(
+        property: r'targetAlarmTime',
+        value: '',
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
+      targetAlarmTimeIsNotEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(FilterCondition.greaterThan(
+        property: r'targetAlarmTime',
+        value: '',
+      ));
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterFilterCondition>
       targetTimezoneOffsetEqualTo(int value) {
     return QueryBuilder.apply(this, (query) {
       return query.addFilterCondition(FilterCondition.equalTo(
@@ -5537,6 +5875,32 @@ extension AlarmModelQuerySortBy
     });
   }
 
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy> sortByTargetAlarmDate() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetAlarmDate', Sort.asc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
+      sortByTargetAlarmDateDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetAlarmDate', Sort.desc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy> sortByTargetAlarmTime() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetAlarmTime', Sort.asc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
+      sortByTargetAlarmTimeDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetAlarmTime', Sort.desc);
+    });
+  }
+
   QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
       sortByTargetTimezoneOffset() {
     return QueryBuilder.apply(this, (query) {
@@ -6263,6 +6627,32 @@ extension AlarmModelQuerySortThenBy
     });
   }
 
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy> thenByTargetAlarmDate() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetAlarmDate', Sort.asc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
+      thenByTargetAlarmDateDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetAlarmDate', Sort.desc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy> thenByTargetAlarmTime() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetAlarmTime', Sort.asc);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
+      thenByTargetAlarmTimeDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetAlarmTime', Sort.desc);
+    });
+  }
+
   QueryBuilder<AlarmModel, AlarmModel, QAfterSortBy>
       thenByTargetTimezoneOffset() {
     return QueryBuilder.apply(this, (query) {
@@ -6678,6 +7068,22 @@ extension AlarmModelQueryWhereDistinct
     });
   }
 
+  QueryBuilder<AlarmModel, AlarmModel, QDistinct> distinctByTargetAlarmDate(
+      {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'targetAlarmDate',
+          caseSensitive: caseSensitive);
+    });
+  }
+
+  QueryBuilder<AlarmModel, AlarmModel, QDistinct> distinctByTargetAlarmTime(
+      {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'targetAlarmTime',
+          caseSensitive: caseSensitive);
+    });
+  }
+
   QueryBuilder<AlarmModel, AlarmModel, QDistinct>
       distinctByTargetTimezoneOffset() {
     return QueryBuilder.apply(this, (query) {
@@ -7052,6 +7458,20 @@ extension AlarmModelQueryProperty
       sunriseIntensityProperty() {
     return QueryBuilder.apply(this, (query) {
       return query.addPropertyName(r'sunriseIntensity');
+    });
+  }
+
+  QueryBuilder<AlarmModel, String?, QQueryOperations>
+      targetAlarmDateProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'targetAlarmDate');
+    });
+  }
+
+  QueryBuilder<AlarmModel, String?, QQueryOperations>
+      targetAlarmTimeProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'targetAlarmTime');
     });
   }
 

@@ -13,6 +13,7 @@ import java.time.Duration
 import java.time.LocalTime
 import java.util.*
 import java.util.concurrent.TimeUnit
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
 
 
 fun getLatestAlarm(db: SQLiteDatabase, wantNextAlarm: Boolean, profile: String,context: Context): Map<String, Any>? {
@@ -350,12 +351,12 @@ fun checkActiveSharedAlarm(context: Context): Map<String, Any>? {
     val weatherConditionType = sharedPreferences.getInt("flutter.shared_alarm_weather_condition", 2)
     
 
-    val timeToAlarm = getTimeDifferenceInMillis(sharedAlarmTime)
+    val timeToAlarm = AlarmUtils.resolveSharedAlarmInterval(sharedPreferences, sharedAlarmTime)
     
     Log.d("SharedAlarm", "Time until shared alarm: $timeToAlarm ms")
     
 
-    if (timeToAlarm > -1) {
+    if (timeToAlarm > 0L) {
         val alarmData = mapOf<String, Any>(
             "interval" to timeToAlarm,
             "isActivity" to isActivityEnabled,

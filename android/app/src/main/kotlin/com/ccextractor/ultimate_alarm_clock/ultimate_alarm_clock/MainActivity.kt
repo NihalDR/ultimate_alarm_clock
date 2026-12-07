@@ -19,6 +19,8 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
@@ -50,11 +52,35 @@ class MainActivity : FlutterActivity() {
         const val SHARED_ALARM_KEY = "isSharedAlarm"
         private var isAlarm: String? = "true"
         private var isSharedAlarm: Boolean = false
-        val alarmConfig = hashMapOf<String, Any>("shouldAlarmRing" to false, "alarmIgnore" to false, "isSharedAlarm" to false, "alarmID" to "")
+        val alarmConfig = hashMapOf<String, Any>("shouldAlarmRing" to false, "alarmIgnore" to false, "isSharedAlarm" to false, "alarmID" to "", "scheduledTriggerAtMs" to -1L)
         private var ringtone: Ringtone? = null
         private var systemRingtone: Ringtone? = null
         private var audioManager: AudioManager? = null
         private var audioFocusRequest: AudioFocusRequest? = null
+        @Volatile
+        private var activeMethodChannel1: MethodChannel? = null
+
+        fun notifyAlarmIgnoredInBackground(
+            alarmID: String,
+            isSharedAlarm: Boolean,
+            scheduledTriggerAtMs: Long
+        ) {
+            val channel = activeMethodChannel1 ?: return
+            Handler(Looper.getMainLooper()).post {
+                try {
+                    channel.invokeMethod(
+                        "alarmIgnoredInBackground",
+                        mapOf(
+                            "alarmID" to alarmID,
+                            "isSharedAlarm" to isSharedAlarm,
+                            "scheduledTriggerAtMs" to scheduledTriggerAtMs
+                        )
+                    )
+                } catch (e: Exception) {
+                    Log.e("MainActivity", "Error dispatching alarmIgnoredInBackground: ${e.message}")
+                }
+            }
+        }
         
         const val REQUEST_CODE_LOCAL_ALARM = 101
         const val REQUEST_CODE_SHARED_ALARM = 102
@@ -81,7 +107,7 @@ class MainActivity : FlutterActivity() {
     
     override fun onDestroy() {
         super.onDestroy()
-        
+        activeMethodChannel1 = null
         if (timerNotification != null) {
             try {
                 context.unregisterReceiver(timerNotification)
@@ -96,6 +122,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         // Don't add window flags globally - they will be set only when alarm rings
         var methodChannel1 = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL1)
+        activeMethodChannel1 = methodChannel1
         var methodChannel2 = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL2)
         var methodChannel3 = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL3)
 
@@ -108,6 +135,7 @@ class MainActivity : FlutterActivity() {
             }
             isAlarm = intent.getStringExtra(ALARM_TYPE)
             alarmConfig["alarmID"] = intent.getStringExtra("alarmID") ?: ""
+            alarmConfig["scheduledTriggerAtMs"] = intent.getLongExtra("scheduledTriggerAtMs", -1L)
             
             
             isSharedAlarm = intent.getBooleanExtra(SHARED_ALARM_KEY, false)
@@ -124,6 +152,7 @@ class MainActivity : FlutterActivity() {
             cleanIntent.removeExtra(EXTRA_KEY)
             cleanIntent.removeExtra(SHARED_ALARM_KEY)
             cleanIntent.removeExtra("alarmID")
+            cleanIntent.removeExtra("scheduledTriggerAtMs")
             setIntent(cleanIntent)
             println("NATIVE SAID OK")
         } else {
@@ -135,6 +164,7 @@ class MainActivity : FlutterActivity() {
             cleanIntent.removeExtra(EXTRA_KEY)
             cleanIntent.removeExtra(SHARED_ALARM_KEY)
             cleanIntent.removeExtra("alarmID")
+            cleanIntent.removeExtra("scheduledTriggerAtMs")
             
             
             methodChannel1.invokeMethod("appStartup", alarmConfig)
@@ -143,6 +173,7 @@ class MainActivity : FlutterActivity() {
             alarmConfig["shouldAlarmRing"] = false
             alarmConfig["isSharedAlarm"] = false
             alarmConfig["alarmID"] = ""
+            alarmConfig["scheduledTriggerAtMs"] = -1L
         }
 
         methodChannel3.setMethodCallHandler { call, result ->
@@ -259,12 +290,14 @@ class MainActivity : FlutterActivity() {
                     editor.putBoolean("flutter.has_active_shared_alarm", true)
                     editor.putString("flutter.shared_alarm_id", alarmID)
                     
-                    // Calculate and store alarm time
+                    // Calculate and store alarm time and exact trigger timestamp
+                    val triggerAtMillis = System.currentTimeMillis() + intervalToAlarm
                     val calendar = Calendar.getInstance()
-                    calendar.timeInMillis = System.currentTimeMillis() + intervalToAlarm
+                    calendar.timeInMillis = triggerAtMillis
                     val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
                     val alarmTime = timeFormat.format(calendar.time)
                     editor.putString("flutter.shared_alarm_time", alarmTime)
+                    editor.putLong(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS, triggerAtMillis)
                     
                     // Store alarm configuration
                     editor.putInt("flutter.shared_alarm_activity", if (isActivityEnabled) 1 else 0)
@@ -384,6 +417,14 @@ class MainActivity : FlutterActivity() {
                 editor.putBoolean("flutter.has_active_shared_alarm", true)
                 editor.putString("flutter.shared_alarm_time", alarmTime)
                 editor.putString("flutter.shared_alarm_id", alarmID)
+                if (intervalToAlarm > 0L) {
+                    editor.putLong(
+                        AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS,
+                        System.currentTimeMillis() + intervalToAlarm
+                    )
+                } else {
+                    editor.remove(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS)
+                }
                 editor.putInt("flutter.shared_alarm_activity", if (isActivityEnabled) 1 else 0)
                 editor.putInt("flutter.shared_alarm_location", if (isLocationEnabled) 1 else 0)
                 editor.putString("flutter.shared_alarm_location_data", location)
@@ -396,23 +437,12 @@ class MainActivity : FlutterActivity() {
                 Log.d("MainActivity", "Successfully updated shared alarm cache")
                 result.success("Shared alarm cache updated")
             } else if (call.method == "clearSharedAlarmCache") {
-                // Clear shared alarm cache
-                val sharedPreferences = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-                val editor = sharedPreferences.edit()
-                editor.putBoolean("flutter.has_active_shared_alarm", false)
-                editor.remove("flutter.shared_alarm_time")
-                editor.remove("flutter.shared_alarm_id")
-                editor.remove("flutter.shared_alarm_activity")
-                editor.remove("flutter.shared_alarm_location")
-                editor.remove("flutter.shared_alarm_location_data")
-                editor.remove("flutter.shared_alarm_location_condition")
-                editor.remove("flutter.shared_alarm_weather")
-                editor.remove("flutter.shared_alarm_weather_types")
-                editor.remove("flutter.shared_alarm_weather_condition")
-                editor.apply()
-                
-                Log.d("MainActivity", "Cleared shared alarm cache")
-                result.success(null)
+                val expectedAlarmId = call.argument<String>("alarmID")
+                val cleared = AlarmUtils.clearSharedAlarmCacheKeys(this, expectedAlarmId)
+                Log.d("MainActivity", "Cleared shared alarm cache ($cleared) for alarmID=$expectedAlarmId")
+                result.success(cleared)
+            } else if (call.method == "drainPendingIgnoredAlarms") {
+                result.success(AlarmUtils.drainPendingIgnoredAlarms(this))
             } else if (call.method == "showAlarmUpdateNotification") {
                 // Show notification for alarm updates
                 val title = call.argument<String>("title") ?: "Alarm Updated"
@@ -543,18 +573,7 @@ class MainActivity : FlutterActivity() {
     }
     
     private fun clearSharedAlarmData() {
-        val sharedPreferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        val editor = sharedPreferences.edit()
-        editor.putBoolean("flutter.has_active_shared_alarm", false)
-        editor.remove("flutter.shared_alarm_time")
-        editor.remove("flutter.shared_alarm_id")
-        editor.remove("flutter.shared_alarm_activity")
-        editor.remove("flutter.shared_alarm_location")
-        editor.remove("flutter.shared_alarm_location_data")
-        editor.remove("flutter.shared_alarm_weather")
-        editor.remove("flutter.shared_alarm_weather_types")
-        editor.apply()
-        
+        AlarmUtils.clearSharedAlarmCacheKeys(context)
         Log.d("MainActivity", "Cleared shared alarm data")
     }
     

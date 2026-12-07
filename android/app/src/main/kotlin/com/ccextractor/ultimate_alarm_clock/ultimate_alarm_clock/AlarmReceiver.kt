@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -39,6 +40,7 @@ class AlarmReceiver : BroadcastReceiver() {
         lastTriggeredType = alarmType
         
         val alarmID = intent.getStringExtra("alarmID") ?: ""
+        val scheduledTriggerAtMs = intent.getLongExtra("scheduledTriggerAtMs", -1L)
         val logdbHelper = LogDatabaseHelper(context)
         val flutterIntent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -47,6 +49,9 @@ class AlarmReceiver : BroadcastReceiver() {
             putExtra("isAlarm", "true")
             if (alarmID.isNotEmpty()) {
                 putExtra("alarmID", alarmID)
+            }
+            if (scheduledTriggerAtMs > 0L) {
+                putExtra("scheduledTriggerAtMs", scheduledTriggerAtMs)
             }
             if (isSharedAlarm) {
                 putExtra("isSharedAlarm", true)
@@ -105,6 +110,9 @@ class AlarmReceiver : BroadcastReceiver() {
                     putExtra("location", intent.getStringExtra("location"))
                     putExtra("locationConditionType", locationConditionType)
                     putExtra("isSharedAlarm", isSharedAlarm)
+                    if (scheduledTriggerAtMs > 0L) {
+                        putExtra("scheduledTriggerAtMs", scheduledTriggerAtMs)
+                    }
                 }
                 context.startForegroundService(locationIntent)
                 return
@@ -117,6 +125,9 @@ class AlarmReceiver : BroadcastReceiver() {
                     putExtra("weatherTypes", intent.getStringExtra("weatherTypes"))
                     putExtra("weatherConditionType", intent.getIntExtra("weatherConditionType", 2))
                     putExtra("isSharedAlarm", isSharedAlarm)
+                    if (scheduledTriggerAtMs > 0L) {
+                        putExtra("scheduledTriggerAtMs", scheduledTriggerAtMs)
+                    }
                 }
                 context.startForegroundService(weatherIntent)
                 return
@@ -128,6 +139,9 @@ class AlarmReceiver : BroadcastReceiver() {
                 putExtra("alarmID", intent.getStringExtra("alarmID"))
                 putExtra("isSharedAlarm", isSharedAlarm)
                 putExtra("smartControlCombinationType", smartControlCombinationType)
+                if (scheduledTriggerAtMs > 0L) {
+                    putExtra("scheduledTriggerAtMs", scheduledTriggerAtMs)
+                }
                 
                 // Location data
                 putExtra("isLocationEnabled", isLocationEnabled)
@@ -256,6 +270,12 @@ class AlarmReceiver : BroadcastReceiver() {
                 hasRung = 1
             )
         } else {
+            AlarmUtils.recordIgnoredAlarmOccurrence(
+                context = context,
+                alarmID = alarmID,
+                isSharedAlarm = isSharedAlarm,
+                scheduledTriggerAtMs = scheduledTriggerAtMs
+            )
             logdbHelper.insertLog(
                 logMessage,
                 status = LogDatabaseHelper.Status.WARNING,

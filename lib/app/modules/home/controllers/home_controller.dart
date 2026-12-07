@@ -742,13 +742,169 @@ class HomeController extends GetxController {
   }
   
   
-  Future<void> clearSharedAlarmCache() async {
+  Future<void> clearSharedAlarmCache({String? alarmId}) async {
     try {
-      await alarmChannel.invokeMethod('clearSharedAlarmCache');
+      await alarmChannel.invokeMethod(
+        'clearSharedAlarmCache',
+        alarmId != null && alarmId.isNotEmpty ? {'alarmID': alarmId} : null,
+      );
       debugPrint('✅ Cleared native SharedPreferences shared alarm cache');
     } catch (e) {
       debugPrint('❌ Error clearing shared alarm cache: $e');
-  
+    }
+  }
+
+  void _scheduleLocalDisableRetry(
+    AlarmModel targetAlarm, {
+    required bool repairSqliteOnly,
+    int remainingAttempts = 2,
+  }) {
+    if (remainingAttempts <= 0) {
+      return;
+    }
+    Future.delayed(const Duration(seconds: 5), () async {
+      final retryOutcome = await IsarDb.retryDisableLocalAlarm(
+        targetAlarm,
+        repairSqliteOnly: repairSqliteOnly,
+      );
+      if (retryOutcome.persisted || retryOutcome.conflicted) {
+        await refreshUpcomingAlarms();
+        return;
+      }
+      _scheduleLocalDisableRetry(
+        targetAlarm,
+        repairSqliteOnly: retryOutcome.isarCommitted,
+        remainingAttempts: remainingAttempts - 1,
+      );
+    });
+  }
+
+  /// Persists an ignored/cancelled non-repeating occurrence for [targetAlarm]
+  /// and returns an exclusion ID if persistence is still pending retry.
+  Future<String?> ignoreAlarmOccurrence(
+    AlarmModel targetAlarm, {
+    bool isShared = false,
+  }) async {
+    if (targetAlarm.minutesSinceMidnight < 0 || !targetAlarm.isEnabled) {
+      return null;
+    }
+    targetAlarm.isSharedAlarmEnabled =
+        targetAlarm.isSharedAlarmEnabled || isShared;
+    if (!targetAlarm.days.every((element) => element == false)) {
+      return null;
+    }
+
+    final targetId = targetAlarm.isSharedAlarmEnabled
+        ? (targetAlarm.firestoreId ?? targetAlarm.alarmID)
+        : targetAlarm.alarmID;
+
+    if (!targetAlarm.isSharedAlarmEnabled) {
+      final outcome = await IsarDb.disableLocalAlarm(targetAlarm);
+      if (!outcome.persisted && !outcome.conflicted) {
+        _scheduleLocalDisableRetry(
+          targetAlarm,
+          repairSqliteOnly: outcome.isarCommitted,
+        );
+        return targetId.isNotEmpty ? targetId : null;
+      }
+      return null;
+    }
+
+    final currentUser =
+        userModel.value ?? await SecureStorageProvider().retrieveUserModel();
+    markIgnoredSharedAlarm(targetAlarm, pendingRetry: true);
+    final outcome = await FirestoreDb.ignoreSharedAlarmForUser(
+      currentUser,
+      targetAlarm,
+    );
+    if (outcome.persisted) {
+      markIgnoredSharedAlarm(targetAlarm, pendingRetry: false);
+      await clearSharedAlarmCache(alarmId: targetAlarm.firestoreId);
+      return null;
+    }
+    if (outcome.conflicted) {
+      clearIgnoredSharedAlarm(targetAlarm.firestoreId);
+      return null;
+    }
+
+    blockSharedAlarmRescheduling(
+      targetAlarm.firestoreId,
+      targetAlarm.alarmTime,
+    );
+    Future.delayed(const Duration(seconds: 5), () async {
+      final retryOutcome = await FirestoreDb.retryIgnoreSharedAlarmForUser(
+        currentUser,
+        targetAlarm,
+        repairFirestoreOnly: outcome.sqliteCommitted,
+        repairSqliteOnly: outcome.firestoreCommitted,
+      );
+      if (retryOutcome.conflicted) {
+        clearIgnoredSharedAlarm(targetAlarm.firestoreId);
+      } else {
+        markIgnoredSharedAlarm(
+          targetAlarm,
+          pendingRetry: !retryOutcome.persisted,
+        );
+      }
+      if (retryOutcome.persisted) {
+        await clearSharedAlarmCache(alarmId: targetAlarm.firestoreId);
+      }
+      if (retryOutcome.persisted || retryOutcome.conflicted) {
+        await refreshUpcomingAlarms();
+      }
+    });
+    return targetId.isNotEmpty ? targetId : null;
+  }
+
+  /// Processes one native background ignore event if the alarm still exists.
+  Future<void> handleNativeIgnoredAlarm({
+    required String alarmId,
+    required bool isSharedAlarm,
+  }) async {
+    if (alarmId.isEmpty) return;
+    AlarmModel target;
+    if (isSharedAlarm) {
+      final currentUser =
+          userModel.value ?? await SecureStorageProvider().retrieveUserModel();
+      target = await FirestoreDb.getLatestAlarm(
+        currentUser,
+        genFakeAlarmModel(),
+        false,
+        triggeredAlarmId: alarmId,
+      );
+    } else {
+      target = await IsarDb.getLatestAlarm(
+        genFakeAlarmModel(),
+        false,
+        triggeredAlarmId: alarmId,
+      );
+    }
+    if (target.minutesSinceMidnight >= 0 && target.isEnabled) {
+      await ignoreAlarmOccurrence(target, isShared: isSharedAlarm);
+    }
+  }
+
+  Future<void> processPendingIgnoredAlarms() async {
+    try {
+      final pending = await alarmChannel.invokeListMethod<dynamic>(
+        'drainPendingIgnoredAlarms',
+      );
+      if (pending == null || pending.isEmpty) {
+        return;
+      }
+      for (final rawItem in pending) {
+        if (rawItem is! Map) continue;
+        final item = Map<String, dynamic>.from(rawItem);
+        final alarmId = item['alarmID']?.toString() ?? '';
+        final isShared = item['isSharedAlarm'] == true;
+        if (alarmId.isEmpty) continue;
+        await handleNativeIgnoredAlarm(
+          alarmId: alarmId,
+          isSharedAlarm: isShared,
+        );
+      }
+    } catch (e) {
+      debugPrint('Could not drain pending ignored alarms: $e');
     }
   }
 
@@ -779,7 +935,7 @@ class HomeController extends GetxController {
     return null;
   }
 
-  Future<bool> _isSharedCandidateBlocked(AlarmModel candidate) async {
+  Future<bool> isSharedCandidateBlocked(AlarmModel candidate) async {
     if (isIgnoredSharedAlarmBlocked(candidate)) {
       debugPrint(
         'Blocking ignored shared alarm in refresh: ${candidate.alarmTime}, ID: ${candidate.firestoreId}',
@@ -801,9 +957,6 @@ class HomeController extends GetxController {
         if (alarmDoc.exists) {
           final data = alarmDoc.data() as Map<String, dynamic>;
           final isDocEnabled = data['isEnabled'] == true;
-          final dismissedByUsers = List<String>.from(
-            data['dismissedByUsers'] ?? [],
-          );
           if (!isDocEnabled) {
             clearIgnoredSharedAlarm(candidate.firestoreId);
             debugPrint(
@@ -811,7 +964,10 @@ class HomeController extends GetxController {
             );
             return true;
           }
-          if (dismissedByUsers.contains(userModel.value!.id)) {
+          if (FirestoreDb.isRawDataDismissedByUser(
+            data,
+            userModel.value!.id,
+          )) {
             debugPrint(
               '🚫 Shared alarm dismissed by current user, blocking: ${candidate.alarmTime}',
             );
@@ -862,11 +1018,21 @@ class HomeController extends GetxController {
         }
 
         // Fake object to get latest alarm
+        await processPendingIgnoredAlarms();
         AlarmModel alarmRecord = genFakeAlarmModel();
         
-        // Get local non-shared alarms from Isar
+        // Get local non-shared alarms from Isar and schedule immediately so
+        // multi-round Firestore shared candidate selection cannot push local
+        // scheduling past an imminent trigger minute.
         AlarmModel isarLatestAlarm =
             await IsarDb.getLatestAlarm(alarmRecord, true);
+
+        if (isarLatestAlarm.minutesSinceMidnight >= 0 && isarLatestAlarm.isEnabled) {
+          await scheduleAlarmIfNeeded(isarLatestAlarm, false);
+          debugPrint('Scheduled local alarm: ${isarLatestAlarm.alarmTime}');
+        } else {
+          debugPrint('No valid local alarm to schedule');
+        }
 
         // Get next eligible shared alarm from Firestore, excluding ignored and
         // dismissed alarms before candidate selection so they never block later ones
@@ -880,7 +1046,7 @@ class HomeController extends GetxController {
             excludedAlarmIds: excludedIds,
             isExcluded: isIgnoredSharedAlarmBlocked,
           ),
-          isBlocked: _isSharedCandidateBlocked,
+          isBlocked: isSharedCandidateBlocked,
         );
         final AlarmModel firestoreLatestAlarm =
             selectedSharedAlarm ?? (genFakeAlarmModel()
@@ -889,18 +1055,7 @@ class HomeController extends GetxController {
               ..isSharedAlarmEnabled = false);
         final bool isFirestoreAlarmBlocked = selectedSharedAlarm == null;
         
-        // IMPORTANT: We need to schedule BOTH types of alarms (local and shared)
-        // to ensure that local alarms aren't canceled when shared alarms ring
-        
-        // 1. First, schedule the local alarm if it's valid
-        if (isarLatestAlarm.minutesSinceMidnight >= 0 && isarLatestAlarm.isEnabled) {
-          await scheduleAlarmIfNeeded(isarLatestAlarm, false);
-          debugPrint('Scheduled local alarm: ${isarLatestAlarm.alarmTime}');
-        } else {
-          debugPrint('No valid local alarm to schedule');
-        }
-        
-        // 2. Then, schedule the shared alarm if it's valid and not blocked
+        // 2. Schedule the shared alarm if it's valid and not blocked
         if (firestoreLatestAlarm.minutesSinceMidnight >= 0 && 
             firestoreLatestAlarm.isEnabled &&
             firestoreLatestAlarm.isSharedAlarmEnabled &&

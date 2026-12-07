@@ -176,6 +176,14 @@ class FirebaseMessagingService : FirebaseMessagingService() {
             
             val editor = sharedPreferences.edit()
             editor.putString("flutter.shared_alarm_time", newAlarmTime)
+            if (newIntervalToAlarm > 0L) {
+                editor.putLong(
+                    AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS,
+                    System.currentTimeMillis() + newIntervalToAlarm
+                )
+            } else {
+                editor.remove(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS)
+            }
             editor.apply()
             
             Log.d("FCM", "✅ Successfully rescheduled shared alarm to: $newAlarmTime")
@@ -263,20 +271,7 @@ class FirebaseMessagingService : FirebaseMessagingService() {
     }
     
     private fun clearSharedAlarmData() {
-        val sharedPreferences = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        val editor = sharedPreferences.edit()
-        editor.putBoolean("flutter.has_active_shared_alarm", false)
-        editor.remove("flutter.shared_alarm_time")
-        editor.remove("flutter.shared_alarm_id")
-        editor.remove("flutter.shared_alarm_activity")
-        editor.remove("flutter.shared_alarm_location")
-        editor.remove("flutter.shared_alarm_location_data")
-        editor.remove("flutter.shared_alarm_location_condition")
-        editor.remove("flutter.shared_alarm_weather")
-        editor.remove("flutter.shared_alarm_weather_types")
-        editor.remove("flutter.shared_alarm_weather_condition")
-        editor.apply()
-        
+        AlarmUtils.clearSharedAlarmCacheKeys(this)
         Log.d("FCM", "🧹 Cleared shared alarm data")
     }
 

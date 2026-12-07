@@ -77,7 +77,12 @@ class IsarDb {
 
     final dir = await getDatabasesPath();
     final dbPath = '$dir/alarms.db';
-    db = await openDatabase(dbPath, version: 4, onCreate: _onCreate, onUpgrade: _onUpgrade);
+    db = await openDatabase(
+      dbPath,
+      version: 7,
+      onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
+    );
     return db;
   }
 
@@ -127,62 +132,141 @@ class IsarDb {
     return db;
   }
 
-  void _onUpgrade(Database db, int oldVersion, int newVersion) async {
-    if (oldVersion < 2) {
-      // Add weatherConditionType column if it doesn't exist
-      try {
-        await db.execute('ALTER TABLE alarms ADD COLUMN weatherConditionType INTEGER NOT NULL DEFAULT 2');
-      } catch (e) {
-        if (!e.toString().contains('duplicate column name')) {
-          rethrow;
-        }
-      }
+  static const List<String> _optionalSqliteAlarmColumns = [
+    'locationConditionType',
+    'weatherConditionType',
+    'activityConditionType',
+    'isSunriseEnabled',
+    'sunriseDuration',
+    'sunriseIntensity',
+    'sunriseColorScheme',
+    'smartControlCombinationType',
+    'timezoneId',
+    'isTimezoneEnabled',
+    'targetTimezoneOffset',
+    'maxSnoozeCount',
+    'targetAlarmTime',
+    'targetAlarmDate',
+  ];
+
+  static bool hasMissingOptionalAlarmColumnError(Object error) {
+    final message = error.toString();
+    return _optionalSqliteAlarmColumns.any(message.contains);
+  }
+
+  static Map<String, dynamic> stripOptionalSqliteAlarmColumns(
+    Map<String, dynamic> rawMap,
+  ) {
+    final fallbackMap = Map<String, dynamic>.from(rawMap);
+    for (final column in _optionalSqliteAlarmColumns) {
+      fallbackMap.remove(column);
     }
-    if (oldVersion < 3) {
-      // Add activityConditionType column if it doesn't exist
-      try {
-        await db.execute('ALTER TABLE alarms ADD COLUMN activityConditionType INTEGER NOT NULL DEFAULT 2');
-      } catch (e) {
-        if (!e.toString().contains('duplicate column name')) {
-          rethrow;
-        }
-      }
-    }
-    if (oldVersion < 4) {
-      // Add sunrise alarm columns if they don't exist
-      try {
-        await db.execute('ALTER TABLE alarms ADD COLUMN isSunriseEnabled INTEGER NOT NULL DEFAULT 0');
-      } catch (e) {
-        if (!e.toString().contains('duplicate column name')) {
-          rethrow;
-        }
-      }
-      try {
-        await db.execute('ALTER TABLE alarms ADD COLUMN sunriseDuration INTEGER NOT NULL DEFAULT 30');
-      } catch (e) {
-        if (!e.toString().contains('duplicate column name')) {
-          rethrow;
-        }
-      }
-      try {
-        await db.execute('ALTER TABLE alarms ADD COLUMN sunriseIntensity REAL NOT NULL DEFAULT 1.0');
-      } catch (e) {
-        if (!e.toString().contains('duplicate column name')) {
-          rethrow;
-        }
-      }
-      try {
-        await db.execute('ALTER TABLE alarms ADD COLUMN sunriseColorScheme INTEGER NOT NULL DEFAULT 0');
-      } catch (e) {
-        if (!e.toString().contains('duplicate column name')) {
-          rethrow;
-        }
+    return fallbackMap;
+  }
+
+  static Future<void> _addColumnIfMissing(
+    Database db,
+    String definition,
+  ) async {
+    try {
+      await db.execute('ALTER TABLE alarms ADD COLUMN $definition');
+    } catch (e) {
+      if (!e.toString().contains('duplicate column name')) {
+        rethrow;
       }
     }
   }
 
-  void _onCreate(Database db, int version) async {
-    // Create tables for alarms and ringtones (modify column types as needed)
+  /// Ensures `alarms.db` has identical schema across both IsarDb and FirestoreDb.
+  static Future<void> upgradeAlarmsTable(
+    Database db,
+    int oldVersion,
+    int newVersion,
+  ) async {
+    if (oldVersion < 2) {
+      await _addColumnIfMissing(
+        db,
+        'weatherConditionType INTEGER NOT NULL DEFAULT 2',
+      );
+    }
+    if (oldVersion < 3) {
+      await _addColumnIfMissing(
+        db,
+        'activityConditionType INTEGER NOT NULL DEFAULT 2',
+      );
+    }
+    if (oldVersion < 4) {
+      await _addColumnIfMissing(
+        db,
+        'isSunriseEnabled INTEGER NOT NULL DEFAULT 0',
+      );
+      await _addColumnIfMissing(
+        db,
+        'sunriseDuration INTEGER NOT NULL DEFAULT 30',
+      );
+      await _addColumnIfMissing(
+        db,
+        'sunriseIntensity REAL NOT NULL DEFAULT 1.0',
+      );
+      await _addColumnIfMissing(
+        db,
+        'sunriseColorScheme INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    if (oldVersion < 5) {
+      await _addColumnIfMissing(
+        db,
+        'smartControlCombinationType INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    if (oldVersion < 6) {
+      await _addColumnIfMissing(
+        db,
+        "timezoneId TEXT NOT NULL DEFAULT ''",
+      );
+      await _addColumnIfMissing(
+        db,
+        'isTimezoneEnabled INTEGER NOT NULL DEFAULT 0',
+      );
+      await _addColumnIfMissing(
+        db,
+        'targetTimezoneOffset INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    if (oldVersion < 7) {
+      await _addColumnIfMissing(
+        db,
+        'maxSnoozeCount INTEGER DEFAULT 3',
+      );
+      await _addColumnIfMissing(
+        db,
+        'targetAlarmTime TEXT',
+      );
+      await _addColumnIfMissing(
+        db,
+        'targetAlarmDate TEXT',
+      );
+    }
+  }
+
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    await upgradeAlarmsTable(db, oldVersion, newVersion);
+  }
+
+  Future<void> _onCreate(Database db, int version) async {
+    await createAlarmsTable(db);
+    await db.execute('''
+      CREATE TABLE ringtones (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ringtoneName TEXT NOT NULL,
+        ringtonePath TEXT NOT NULL,
+        currentCounterOfUsage INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+  }
+
+  static Future<void> createAlarmsTable(Database db) async {
+    // Create table for alarms
     await db.execute('''
       CREATE TABLE alarms (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -241,16 +325,13 @@ class IsarDb {
         isSunriseEnabled INTEGER NOT NULL DEFAULT 0,
         sunriseDuration INTEGER NOT NULL DEFAULT 30,
         sunriseIntensity REAL NOT NULL DEFAULT 1.0,
-        sunriseColorScheme INTEGER NOT NULL DEFAULT 0
-        
-      )
-    ''');
-    await db.execute('''
-      CREATE TABLE ringtones (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        ringtoneName TEXT NOT NULL,
-        ringtonePath TEXT NOT NULL,
-        currentCounterOfUsage INTEGER NOT NULL DEFAULT 0
+        sunriseColorScheme INTEGER NOT NULL DEFAULT 0,
+        smartControlCombinationType INTEGER NOT NULL DEFAULT 0,
+        timezoneId TEXT NOT NULL DEFAULT '',
+        isTimezoneEnabled INTEGER NOT NULL DEFAULT 0,
+        targetTimezoneOffset INTEGER NOT NULL DEFAULT 0,
+        targetAlarmTime TEXT,
+        targetAlarmDate TEXT
       )
     ''');
   }
@@ -349,23 +430,11 @@ class IsarDb {
           // Try to insert with all fields including new columns
           await sql!.insert('alarms', sqlmap);
         } catch (e) {
-          if (e.toString().contains('locationConditionType') ||
-              e.toString().contains('weatherConditionType') ||
-              e.toString().contains('activityConditionType') ||
-              e.toString().contains('isSunriseEnabled') ||
-              e.toString().contains('sunriseDuration') ||
-              e.toString().contains('sunriseIntensity') ||
-              e.toString().contains('sunriseColorScheme')) {
-            // If new columns don't exist, insert without them for backward compatibility
-            Map<String, dynamic> fallbackMap = Map.from(sqlmap);
-            fallbackMap.remove('locationConditionType');
-            fallbackMap.remove('weatherConditionType');
-            fallbackMap.remove('activityConditionType');
-            fallbackMap.remove('isSunriseEnabled');
-            fallbackMap.remove('sunriseDuration');
-            fallbackMap.remove('sunriseIntensity');
-            fallbackMap.remove('sunriseColorScheme');
-            await sql!.insert('alarms', fallbackMap);
+          if (hasMissingOptionalAlarmColumnError(e)) {
+            await sql!.insert(
+              'alarms',
+              stripOptionalSqliteAlarmColumns(sqlmap),
+            );
             debugPrint(
                 'Inserted alarm without new columns (backward compatibility)');
           } else {
@@ -538,12 +607,26 @@ class IsarDb {
 
       if (!alarmRecord.isSharedAlarmEnabled) {
         final sql = await IsarDb().getAlarmSQLiteDatabase();
-        await sql!.update(
-          'alarms',
-          alarmRecord.toSQFliteMap(),
-          where: 'alarmID = ?',
-          whereArgs: [alarmRecord.alarmID],
-        );
+        final sqlmap = alarmRecord.toSQFliteMap();
+        try {
+          await sql!.update(
+            'alarms',
+            sqlmap,
+            where: 'alarmID = ?',
+            whereArgs: [alarmRecord.alarmID],
+          );
+        } catch (e) {
+          if (hasMissingOptionalAlarmColumnError(e)) {
+            await sql!.update(
+              'alarms',
+              stripOptionalSqliteAlarmColumns(sqlmap),
+              where: 'alarmID = ?',
+              whereArgs: [alarmRecord.alarmID],
+            );
+          } else {
+            rethrow;
+          }
+        }
       }
     });
   }
@@ -701,60 +784,86 @@ class IsarDb {
     });
   }
 
+  /// Evaluates a retryable local-alarm disable outcome without throwing away
+  /// partial Isar commit progress when SQLite fails afterwards.
+  static Future<({bool isarCommitted, bool persisted, bool conflicted})>
+      executeLocalDisableRetry({
+    required bool repairSqliteOnly,
+    required Future<bool> Function() prepareIsarDisabled,
+    required Future<({bool sqliteCommitted, bool conflicted})> Function()
+        disableSqlite,
+  }) async {
+    var isarCommitted = repairSqliteOnly;
+    try {
+      final isarReady = await prepareIsarDisabled();
+      if (!isarReady) {
+        return (isarCommitted: false, persisted: false, conflicted: true);
+      }
+      isarCommitted = true;
+      final sqliteResult = await disableSqlite();
+      return (
+        isarCommitted: true,
+        persisted: sqliteResult.sqliteCommitted && !sqliteResult.conflicted,
+        conflicted: sqliteResult.conflicted,
+      );
+    } catch (e) {
+      debugPrint('Retry disable failed: $e');
+      return (
+        isarCommitted: isarCommitted,
+        persisted: false,
+        conflicted: false,
+      );
+    }
+  }
+
   /// Retries only the incomplete local disable write if the persisted record
   /// still matches [expectedSnapshot], leaving newer user edits untouched.
-  static Future<bool> retryDisableLocalAlarm(
+  static Future<({bool isarCommitted, bool persisted, bool conflicted})>
+      retryDisableLocalAlarm(
     AlarmModel expectedSnapshot, {
     required bool repairSqliteOnly,
   }) async {
     return serializedAlarmWrite(expectedSnapshot.alarmID, () async {
-      try {
-        final isarProvider = IsarDb();
-        final db = await isarProvider.db;
-        AlarmModel? current;
+      final isarProvider = IsarDb();
+      final db = await isarProvider.db;
+      AlarmModel? current;
 
-        if (repairSqliteOnly) {
-          current = await db.alarmModels
-              .filter()
-              .alarmIDEqualTo(expectedSnapshot.alarmID)
-              .findFirst();
-          if (current == null ||
-              current.isEnabled ||
-              !Utils.hasMatchingAlarmSchedule(current, expectedSnapshot) ||
-              current.label != expectedSnapshot.label) {
-            return false;
+      return executeLocalDisableRetry(
+        repairSqliteOnly: repairSqliteOnly,
+        prepareIsarDisabled: () async {
+          if (repairSqliteOnly) {
+            current = await db.alarmModels
+                .filter()
+                .alarmIDEqualTo(expectedSnapshot.alarmID)
+                .findFirst();
+            return current != null &&
+                !current!.isEnabled &&
+                Utils.hasMatchingAlarmSchedule(current!, expectedSnapshot) &&
+                current!.label == expectedSnapshot.label;
           }
-        } else {
-          var updatedInIsar = false;
+
+          var readyInIsar = false;
           await db.writeTxn(() async {
             final live = await db.alarmModels
                 .filter()
                 .alarmIDEqualTo(expectedSnapshot.alarmID)
                 .findFirst();
             if (live == null ||
-                !live.isEnabled ||
                 !Utils.hasMatchingAlarmSchedule(live, expectedSnapshot) ||
                 live.label != expectedSnapshot.label) {
               return;
             }
-            live.isEnabled = false;
-            await db.alarmModels.put(live);
+            if (live.isEnabled) {
+              live.isEnabled = false;
+              await db.alarmModels.put(live);
+            }
             current = live;
-            updatedInIsar = true;
+            readyInIsar = true;
           });
-          if (!updatedInIsar || current == null) {
-            return false;
-          }
-        }
-
-        final sqliteResult = await _disableLocalAlarmInSqlite(current!, db);
-        return sqliteResult.sqliteCommitted && !sqliteResult.conflicted;
-      } catch (e) {
-        debugPrint(
-          'Retry disable failed for local alarm ${expectedSnapshot.alarmID}: $e',
-        );
-        return false;
-      }
+          return readyInIsar && current != null;
+        },
+        disableSqlite: () => _disableLocalAlarmInSqlite(current!, db),
+      );
     });
   }
 

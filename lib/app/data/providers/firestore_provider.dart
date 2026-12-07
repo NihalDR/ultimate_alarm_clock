@@ -28,106 +28,23 @@ class FirestoreDb {
     final dir = await getDatabasesPath();
     final dbPath = '$dir/alarms.db';
     print(dir);
-    db = await openDatabase(dbPath, version: 6, onCreate: _onCreate, onUpgrade: _onUpgrade);
+    db = await openDatabase(
+      dbPath,
+      version: 7,
+      onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
+    );
     return db;
   }
 
-  void _onUpgrade(Database db, int oldVersion, int newVersion) async {
-    if (oldVersion < 2) {
-      // Add weatherConditionType column
-      await db.execute('ALTER TABLE alarms ADD COLUMN weatherConditionType INTEGER NOT NULL DEFAULT 2');
-    }
-    if (oldVersion < 3) {
-      // Add activityConditionType column
-      await db.execute('ALTER TABLE alarms ADD COLUMN activityConditionType INTEGER NOT NULL DEFAULT 2');
-    }
-    if (oldVersion < 4) {
-      // Add sunrise alarm columns
-      await db.execute('ALTER TABLE alarms ADD COLUMN isSunriseEnabled INTEGER NOT NULL DEFAULT 0');
-      await db.execute('ALTER TABLE alarms ADD COLUMN sunriseDuration INTEGER NOT NULL DEFAULT 30');
-      await db.execute('ALTER TABLE alarms ADD COLUMN sunriseIntensity REAL NOT NULL DEFAULT 1.0');
-      await db.execute('ALTER TABLE alarms ADD COLUMN sunriseColorScheme INTEGER NOT NULL DEFAULT 0');
-    }
-    if (oldVersion < 5) {
-      // Add timezone columns
-      await db.execute('ALTER TABLE alarms ADD COLUMN timezoneId TEXT NOT NULL DEFAULT ""');
-      await db.execute('ALTER TABLE alarms ADD COLUMN isTimezoneEnabled INTEGER NOT NULL DEFAULT 0');
-      await db.execute('ALTER TABLE alarms ADD COLUMN targetTimezoneOffset INTEGER NOT NULL DEFAULT 0');
-    }
-    if (oldVersion < 6) {
-      // Add smart control combination type column
-      await db.execute('ALTER TABLE alarms ADD COLUMN smartControlCombinationType INTEGER NOT NULL DEFAULT 0');
-    }
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    await IsarDb.upgradeAlarmsTable(db, oldVersion, newVersion);
   }
 
-  void _onCreate(Database db, int version) async {
-    // Create tables for alarms and ringtones (modify column types as needed)
+  Future<void> _onCreate(Database db, int version) async {
+    await IsarDb.createAlarmsTable(db);
     await db.execute('''
-      CREATE TABLE alarms (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        firestoreId TEXT,
-        alarmTime TEXT NOT NULL,
-        alarmID TEXT NOT NULL UNIQUE,
-        isEnabled INTEGER NOT NULL DEFAULT 1,
-        isLocationEnabled INTEGER NOT NULL DEFAULT 0,
-        locationConditionType INTEGER NOT NULL DEFAULT 2,
-        isSharedAlarmEnabled INTEGER NOT NULL DEFAULT 0,
-        isWeatherEnabled INTEGER NOT NULL DEFAULT 0,
-        weatherConditionType INTEGER NOT NULL DEFAULT 2,
-        activityConditionType INTEGER NOT NULL DEFAULT 2,
-        location TEXT,
-        activityInterval INTEGER,
-        minutesSinceMidnight INTEGER NOT NULL,
-        days TEXT NOT NULL,
-        weatherTypes TEXT NOT NULL,
-        isMathsEnabled INTEGER NOT NULL DEFAULT 0,
-        mathsDifficulty INTEGER,
-        numMathsQuestions INTEGER,
-        isShakeEnabled INTEGER NOT NULL DEFAULT 0,
-        shakeTimes INTEGER,
-        isQrEnabled INTEGER NOT NULL DEFAULT 0,
-        qrValue TEXT,
-        isPedometerEnabled INTEGER NOT NULL DEFAULT 0,
-        numberOfSteps INTEGER,
-        intervalToAlarm INTEGER,
-        isActivityEnabled INTEGER NOT NULL DEFAULT 0,
-        sharedUserIds TEXT,
-        ownerId TEXT NOT NULL,
-        ownerName TEXT NOT NULL,
-        lastEditedUserId TEXT,
-        mutexLock INTEGER NOT NULL DEFAULT 0,
-        mainAlarmTime TEXT,
-        label TEXT,
-        isOneTime INTEGER NOT NULL DEFAULT 0,
-        snoozeDuration INTEGER,
-        gradient INTEGER,
-        ringtoneName TEXT,
-        note TEXT,
-        deleteAfterGoesOff INTEGER NOT NULL DEFAULT 0,
-        showMotivationalQuote INTEGER NOT NULL DEFAULT 0,
-        volMin REAL,
-        volMax REAL,
-        activityMonitor INTEGER,
-        alarmDate TEXT NOT NULL DEFAULT "",
-        profile TEXT NOT NULL,
-        isGuardian INTEGER,
-        guardianTimer INTEGER,
-        guardian TEXT,
-        isCall INTEGER,
-        ringOn INTEGER,
-        isSunriseEnabled INTEGER NOT NULL DEFAULT 0,
-        sunriseDuration INTEGER NOT NULL DEFAULT 30,
-        sunriseIntensity REAL NOT NULL DEFAULT 1.0,
-        sunriseColorScheme INTEGER NOT NULL DEFAULT 0,
-        timezoneId TEXT NOT NULL DEFAULT "",
-        isTimezoneEnabled INTEGER NOT NULL DEFAULT 0,
-        targetTimezoneOffset INTEGER NOT NULL DEFAULT 0,
-        smartControlCombinationType INTEGER NOT NULL DEFAULT 0
-
-      )
-    ''');
-    await db.execute('''
-      CREATE TABLE ringtones (
+      CREATE TABLE IF NOT EXISTS ringtones (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ringtoneName TEXT NOT NULL,
         ringtonePath TEXT NOT NULL,
@@ -200,40 +117,20 @@ class FirestoreDb {
       // Create local alarm in SQLite
       final sql = await FirestoreDb().getSQLiteDatabase();
       try {
-        // Try to insert with all fields including new columns
-        await sql!
-            .insert('alarms', alarmRecord.toSQFliteMap())
-            .then((value) => print('insert success'));
+        await sql!.insert('alarms', alarmRecord.toSQFliteMap());
       } catch (e) {
-        if (e.toString().contains('locationConditionType') || 
-            e.toString().contains('weatherConditionType') || 
-            e.toString().contains('activityConditionType') ||
-            e.toString().contains('isSunriseEnabled') ||
-            e.toString().contains('sunriseDuration') ||
-            e.toString().contains('sunriseIntensity') ||
-            e.toString().contains('sunriseColorScheme') ||
-            e.toString().contains('smartControlCombinationType') ||
-            e.toString().contains('timezoneId') ||
-            e.toString().contains('isTimezoneEnabled') ||
-            e.toString().contains('targetTimezoneOffset')) {
-          // If new columns don't exist, insert without them for backward compatibility
-          Map<String, dynamic> fallbackMap = Map.from(alarmRecord.toSQFliteMap());
-          fallbackMap.remove('locationConditionType');
-          fallbackMap.remove('weatherConditionType');
-          fallbackMap.remove('activityConditionType');
-          fallbackMap.remove('isSunriseEnabled');
-          fallbackMap.remove('sunriseDuration');
-          fallbackMap.remove('sunriseIntensity');
-          fallbackMap.remove('sunriseColorScheme');
-          fallbackMap.remove('smartControlCombinationType');
-          fallbackMap.remove('timezoneId');
-          fallbackMap.remove('isTimezoneEnabled');
-          fallbackMap.remove('targetTimezoneOffset');
-          await sql!
-              .insert('alarms', fallbackMap)
-              .then((value) => print('insert success (backward compatibility)'));
+        if (IsarDb.hasMissingOptionalAlarmColumnError(e)) {
+          await sql!.insert(
+            'alarms',
+            IsarDb.stripOptionalSqliteAlarmColumns(
+              alarmRecord.toSQFliteMap(),
+            ),
+          );
+          debugPrint(
+            'insert success (backward compatibility)',
+          );
         } else {
-          rethrow; // Re-throw other errors
+          rethrow;
         }
       }
       debugPrint('✅ Created normal alarm in SQLite');
@@ -290,6 +187,14 @@ class FirestoreDb {
     String userId,
   ) {
     if (userId.isEmpty) return false;
+    final storedRevision =
+        rawData['dismissalScheduleRevision']?.toString().trim() ?? '';
+    if (storedRevision.isNotEmpty) {
+      final docRevision = Utils.scheduleRevisionKey(AlarmModel.fromMap(rawData));
+      if (storedRevision != docRevision) {
+        return false;
+      }
+    }
     final dismissed = rawData['dismissedByUsers'];
     if (dismissed is List) {
       return dismissed.any((id) => id?.toString() == userId);
@@ -436,57 +341,102 @@ class FirestoreDb {
     );
   }
 
-  static updateAlarm(String? userId, AlarmModel alarmRecord) async {
-    await _firebaseFirestore
-        .collection('sharedAlarms')
-        .doc(alarmRecord.firestoreId)
-        .update(AlarmModel.toMap(alarmRecord));
+  static Map<String, dynamic> buildSharedUpdatePayload({
+    required Map<String, dynamic>? liveData,
+    required AlarmModel alarmRecord,
+  }) {
+    final payload = AlarmModel.toMap(alarmRecord);
+    if (liveData == null) {
+      return payload;
+    }
 
-    final sql = await FirestoreDb().getSQLiteDatabase();
-    try {
-      // Mirror to SQLite only after Firestore commits so failed edits never
-      // leave an enabled divergent schedule behind.
-      await sql!.update(
-        'alarms',
-        alarmRecord.toSQFliteMap(),
-        where: 'alarmID = ?',
-        whereArgs: [alarmRecord.alarmID],
-      );
-    } catch (e) {
-      if (e.toString().contains('locationConditionType') ||
-          e.toString().contains('weatherConditionType') ||
-          e.toString().contains('activityConditionType') ||
-          e.toString().contains('smartControlCombinationType') ||
-          e.toString().contains('timezoneId') ||
-          e.toString().contains('isTimezoneEnabled') ||
-          e.toString().contains('targetTimezoneOffset') ||
-          e.toString().contains('isSunriseEnabled') ||
-          e.toString().contains('sunriseDuration') ||
-          e.toString().contains('sunriseIntensity') ||
-          e.toString().contains('sunriseColorScheme')) {
-        Map<String, dynamic> fallbackMap = Map.from(alarmRecord.toSQFliteMap());
-        fallbackMap.remove('locationConditionType');
-        fallbackMap.remove('weatherConditionType');
-        fallbackMap.remove('activityConditionType');
-        fallbackMap.remove('smartControlCombinationType');
-        fallbackMap.remove('timezoneId');
-        fallbackMap.remove('isTimezoneEnabled');
-        fallbackMap.remove('targetTimezoneOffset');
-        fallbackMap.remove('isSunriseEnabled');
-        fallbackMap.remove('sunriseDuration');
-        fallbackMap.remove('sunriseIntensity');
-        fallbackMap.remove('sunriseColorScheme');
-        await sql!.update(
-          'alarms',
-          fallbackMap,
-          where: 'alarmID = ?',
-          whereArgs: [alarmRecord.alarmID],
-        );
-        debugPrint('Updated alarm without new columns (backward compatibility)');
-      } else {
-        rethrow;
+    final liveMap = Map<String, dynamic>.from(liveData);
+    liveMap.putIfAbsent(
+      'firestoreId',
+      () => alarmRecord.firestoreId ?? liveData['firestoreId'],
+    );
+    liveMap.putIfAbsent('alarmID', () => alarmRecord.alarmID);
+    final liveAlarm = AlarmModel.fromMap(liveMap);
+
+    final scheduleChanged =
+        !Utils.hasMatchingAlarmSchedule(liveAlarm, alarmRecord);
+    final reEnabled = !liveAlarm.isEnabled && alarmRecord.isEnabled;
+    if (scheduleChanged || reEnabled) {
+      payload['dismissedByUsers'] = <String>[];
+      payload['dismissalScheduleRevision'] =
+          Utils.scheduleRevisionKey(alarmRecord);
+    } else {
+      if (liveData.containsKey('dismissedByUsers')) {
+        payload['dismissedByUsers'] = liveData['dismissedByUsers'];
+      }
+      if (liveData.containsKey('dismissalScheduleRevision')) {
+        payload['dismissalScheduleRevision'] =
+            liveData['dismissalScheduleRevision'];
       }
     }
+    return payload;
+  }
+
+  /// Runs best-effort SQLite mirror synchronization after Firestore has already
+  /// committed so mirror failures never propagate as failed remote updates or
+  /// block alarm rescheduling.
+  static Future<bool> runPostCommitSqliteSync(
+    Future<void> Function() syncSqlite,
+  ) async {
+    try {
+      await syncSqlite();
+      return true;
+    } catch (e) {
+      debugPrint(
+        'WARNING: Firestore committed update, but SQLite mirror sync failed: $e',
+      );
+      return false;
+    }
+  }
+
+  static Future<void> updateAlarm(String? userId, AlarmModel alarmRecord) async {
+    await _firebaseFirestore.runTransaction((transaction) async {
+      final docRef = _firebaseFirestore
+          .collection('sharedAlarms')
+          .doc(alarmRecord.firestoreId);
+      final snapshot = await transaction.get(docRef);
+      final payload = buildSharedUpdatePayload(
+        liveData: snapshot.data(),
+        alarmRecord: alarmRecord,
+      );
+      transaction.update(docRef, payload);
+    });
+
+    await runPostCommitSqliteSync(() async {
+      await IsarDb.serializedAlarmWrite(alarmRecord.alarmID, () async {
+        final sql = await FirestoreDb().getSQLiteDatabase();
+        final sqlmap = alarmRecord.toSQFliteMap();
+        try {
+          // Mirror to SQLite only after Firestore commits so failed edits never
+          // leave an enabled divergent schedule behind.
+          await sql!.update(
+            'alarms',
+            sqlmap,
+            where: 'alarmID = ?',
+            whereArgs: [alarmRecord.alarmID],
+          );
+        } catch (e) {
+          if (IsarDb.hasMissingOptionalAlarmColumnError(e)) {
+            await sql!.update(
+              'alarms',
+              IsarDb.stripOptionalSqliteAlarmColumns(sqlmap),
+              where: 'alarmID = ?',
+              whereArgs: [alarmRecord.alarmID],
+            );
+            debugPrint(
+              'Updated alarm without new columns (backward compatibility)',
+            );
+          } else {
+            rethrow;
+          }
+        }
+      });
+    });
   }
 
   static ({String where, List<Object?> args}) _sharedAlarmSqlitePredicate(
@@ -543,46 +493,67 @@ class FirestoreDb {
   static Future<bool> _disableSharedAlarmInSqlite(
     AlarmModel alarmRecord, {
     required bool allowScheduleMismatchReconcile,
+    bool perUserDismissOnly = false,
+    String? userId,
   }) async {
-    final predicate = _sharedAlarmSqlitePredicate(alarmRecord);
-    if (predicate.where == '1 = 0') {
-      return true;
-    }
-    final sql = await FirestoreDb().getSQLiteDatabase();
-    final result = await reconcileSharedAlarmSqliteDisable(
-      allowScheduleMismatchReconcile: allowScheduleMismatchReconcile,
-      updateMatchingRows: () => sql!.update(
-        'alarms',
-        {'isEnabled': 0},
-        where:
-            '${predicate.where} AND isEnabled = 1 AND minutesSinceMidnight = ? AND alarmDate = ? AND ringOn = ?',
-        whereArgs: [
-          ...predicate.args,
-          alarmRecord.minutesSinceMidnight,
-          alarmRecord.alarmDate,
-          alarmRecord.ringOn ? 1 : 0,
-        ],
-      ),
-      queryEnabledRows: () => sql!.query(
-        'alarms',
-        columns: ['isEnabled'],
-        where: '${predicate.where} AND isEnabled = 1',
-        whereArgs: predicate.args,
-      ),
-      reconcileMismatchedRows: () => sql!.update(
-        'alarms',
-        {
-          'isEnabled': 0,
-          'alarmTime': alarmRecord.alarmTime,
-          'minutesSinceMidnight': alarmRecord.minutesSinceMidnight,
-          'alarmDate': alarmRecord.alarmDate,
-          'ringOn': alarmRecord.ringOn ? 1 : 0,
+    return IsarDb.serializedAlarmWrite(alarmRecord.alarmID, () async {
+      final predicate = _sharedAlarmSqlitePredicate(alarmRecord);
+      if (predicate.where == '1 = 0') {
+        return true;
+      }
+      final sql = await FirestoreDb().getSQLiteDatabase();
+      final result = await reconcileSharedAlarmSqliteDisable(
+        allowScheduleMismatchReconcile: allowScheduleMismatchReconcile,
+        updateMatchingRows: () => sql!.update(
+          'alarms',
+          {'isEnabled': 0},
+          where:
+              '${predicate.where} AND isEnabled = 1 AND minutesSinceMidnight = ? AND alarmDate = ? AND ringOn = ?',
+          whereArgs: [
+            ...predicate.args,
+            alarmRecord.minutesSinceMidnight,
+            alarmRecord.alarmDate,
+            alarmRecord.ringOn ? 1 : 0,
+          ],
+        ),
+        queryEnabledRows: () => sql!.query(
+          'alarms',
+          columns: ['isEnabled'],
+          where: '${predicate.where} AND isEnabled = 1',
+          whereArgs: predicate.args,
+        ),
+        reconcileMismatchedRows: () async {
+          final docId = alarmRecord.firestoreId;
+          if (docId != null && docId.isNotEmpty) {
+            final snapshot = await _firebaseFirestore
+                .collection('sharedAlarms')
+                .doc(docId)
+                .get();
+            if (snapshot.exists) {
+              final rawData = snapshot.data() as Map<String, dynamic>? ?? {};
+              final liveAlarm = AlarmModel.fromMap({
+                ...rawData,
+                'firestoreId': docId,
+              });
+              final stillHandled = !liveAlarm.isEnabled ||
+                  (perUserDismissOnly &&
+                      userId != null &&
+                      isRawDataDismissedByUser(rawData, userId));
+              if (!stillHandled) {
+                return 0;
+              }
+            }
+          }
+          return sql!.update(
+            'alarms',
+            {'isEnabled': 0},
+            where: '${predicate.where} AND isEnabled = 1',
+            whereArgs: predicate.args,
+          );
         },
-        where: '${predicate.where} AND isEnabled = 1',
-        whereArgs: predicate.args,
-      ),
-    );
-    return result.sqliteCommitted;
+      );
+      return result.sqliteCommitted;
+    });
   }
 
   static Future<
@@ -679,6 +650,8 @@ class FirestoreDb {
         sqliteCommitted = await _disableSharedAlarmInSqlite(
           expectedSnapshot,
           allowScheduleMismatchReconcile: firestoreCommitted,
+          perUserDismissOnly: perUserDismissOnly,
+          userId: user?.id,
         );
       } catch (e) {
         debugPrint(
@@ -832,9 +805,14 @@ class FirestoreDb {
           updateFields: null,
         );
       }
-      final dismissed = List<String>.from(
-        rawData['dismissedByUsers'] ?? const [],
+      final docRevision = Utils.scheduleRevisionKey(
+        AlarmModel.fromMap(rawData),
       );
+      final storedRevision =
+          rawData['dismissalScheduleRevision']?.toString().trim() ?? '';
+      final dismissed = (storedRevision.isEmpty || storedRevision == docRevision)
+          ? List<String>.from(rawData['dismissedByUsers'] ?? const [])
+          : <String>[];
       final updatedDismissed = <String>{...dismissed, userId};
       final allUsers = _allAcceptedSharedUsers(rawData);
       if (allUsers.isNotEmpty && allUsers.every(updatedDismissed.contains)) {
@@ -850,7 +828,11 @@ class FirestoreDb {
         conflicted: false,
         deleteDocument: false,
         updateFields: {
-          'dismissedByUsers': FieldValue.arrayUnion([userId]),
+          'dismissedByUsers': storedRevision.isEmpty ||
+                  storedRevision == docRevision
+              ? FieldValue.arrayUnion([userId])
+              : [userId],
+          'dismissalScheduleRevision': docRevision,
           'lastDismissedAt': FieldValue.serverTimestamp(),
         },
       );

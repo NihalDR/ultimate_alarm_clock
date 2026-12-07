@@ -21,6 +21,7 @@ import com.android.volley.TimeoutError
 import com.android.volley.VolleyError
 import com.android.volley.toolbox.Volley
 import com.ccextractor.ultimate_alarm_clock.LocationHelper
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import java.util.Timer
@@ -36,7 +37,8 @@ class WeatherFetcherService() : Service() {
         val weatherTypes: String,
         val weatherTypesString: String,
         val weatherConditionType: Int,
-        val isSharedAlarm: Boolean
+        val isSharedAlarm: Boolean,
+        val scheduledTriggerAtMs: Long
     )
 
     private lateinit var sharedPreferences: SharedPreferences
@@ -61,7 +63,8 @@ class WeatherFetcherService() : Service() {
             weatherTypes = rawWeatherTypes,
             weatherTypesString = getWeatherConditions(rawWeatherTypes),
             weatherConditionType = intent?.getIntExtra("weatherConditionType", 2) ?: 2,
-            isSharedAlarm = intent?.getBooleanExtra("isSharedAlarm", false) ?: false
+            isSharedAlarm = intent?.getBooleanExtra("isSharedAlarm", false) ?: false,
+            scheduledTriggerAtMs = intent?.getLongExtra("scheduledTriggerAtMs", -1L) ?: -1L
         )
 
         // CRITICAL: Start foreground service IMMEDIATELY to prevent timeout on strict devices
@@ -299,7 +302,7 @@ class WeatherFetcherService() : Service() {
                 if (shouldRingThisAlarm) {
                     ringAlarm(alarmRequest, startId, conditionMessage)
                 } else {
-                    cancelAlarm(startId, conditionMessage)
+                    cancelAlarm(alarmRequest, startId, conditionMessage)
                 }
             },
             { error ->
@@ -360,6 +363,9 @@ class WeatherFetcherService() : Service() {
             if (alarmRequest.isSharedAlarm) {
                 putExtra("isSharedAlarm", true)
             }
+            if (alarmRequest.scheduledTriggerAtMs > 0L) {
+                putExtra("scheduledTriggerAtMs", alarmRequest.scheduledTriggerAtMs)
+            }
         }
 
         // Start alarm immediately after weather evaluation
@@ -378,7 +384,13 @@ class WeatherFetcherService() : Service() {
         }
     }
     
-    private fun cancelAlarm(startId: Int, logMessage: String) {
+    private fun cancelAlarm(alarmRequest: WeatherAlarmRequest, startId: Int, logMessage: String) {
+        AlarmUtils.recordIgnoredAlarmOccurrence(
+            context = this@WeatherFetcherService,
+            alarmID = alarmRequest.alarmID,
+            isSharedAlarm = alarmRequest.isSharedAlarm,
+            scheduledTriggerAtMs = alarmRequest.scheduledTriggerAtMs
+        )
         val logdbHelper = LogDatabaseHelper(this@WeatherFetcherService)
         logdbHelper.insertLog(
             "Alarm cancelled. $logMessage",

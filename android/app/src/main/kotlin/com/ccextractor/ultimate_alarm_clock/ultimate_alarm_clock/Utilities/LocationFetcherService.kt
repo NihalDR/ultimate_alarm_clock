@@ -16,6 +16,7 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.ccextractor.ultimate_alarm_clock.LocationHelper
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import java.util.Timer
@@ -37,7 +38,8 @@ class LocationFetcherService : Service() {
         val alarmID: String,
         val targetLocation: String,
         val isSharedAlarm: Boolean,
-        val locationConditionType: Int
+        val locationConditionType: Int,
+        val scheduledTriggerAtMs: Long
     )
 
     private lateinit var sharedPreferences: SharedPreferences
@@ -57,7 +59,8 @@ class LocationFetcherService : Service() {
             alarmID = intent?.getStringExtra("alarmID") ?: "",
             targetLocation = intent?.getStringExtra("location") ?: "",
             isSharedAlarm = intent?.getBooleanExtra("isSharedAlarm", false) ?: false,
-            locationConditionType = intent?.getIntExtra("locationConditionType", 2) ?: 2
+            locationConditionType = intent?.getIntExtra("locationConditionType", 2) ?: 2,
+            scheduledTriggerAtMs = intent?.getLongExtra("scheduledTriggerAtMs", -1L) ?: -1L
         )
         
         // CRITICAL: Start foreground service IMMEDIATELY to prevent timeout on strict devices
@@ -107,6 +110,9 @@ class LocationFetcherService : Service() {
             }
             if (request.isSharedAlarm) {
                 putExtra("isSharedAlarm", true)
+            }
+            if (request.scheduledTriggerAtMs > 0L) {
+                putExtra("scheduledTriggerAtMs", request.scheduledTriggerAtMs)
             }
         }
     }
@@ -303,6 +309,12 @@ class LocationFetcherService : Service() {
                     stopSelf(startId)
                 }
             } else {
+                AlarmUtils.recordIgnoredAlarmOccurrence(
+                    context = this@LocationFetcherService,
+                    alarmID = request.alarmID,
+                    isSharedAlarm = request.isSharedAlarm,
+                    scheduledTriggerAtMs = request.scheduledTriggerAtMs
+                )
                 logdbHelper.insertLog(
                     logMessage,
                     status = LogDatabaseHelper.Status.WARNING,

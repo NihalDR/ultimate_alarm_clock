@@ -19,6 +19,8 @@ import 'package:ultimate_alarm_clock/app/utils/quote_list.dart';
 import '../data/models/profile_model.dart';
 import '../data/providers/get_storage_provider.dart';
 import 'constants.dart';
+import 'package:timezone/timezone.dart' as tz;
+import 'package:ultimate_alarm_clock/app/utils/timezone_utils.dart';
 
 // Cache class for time until alarm calculations
 class _TimeUntilAlarmCache {
@@ -617,6 +619,173 @@ class Utils {
     return 1;
   }
 
+  static ({int hour, int minute})? _parseTargetHourMinute(AlarmModel alarm) {
+    if (!alarm.isTimezoneEnabled || alarm.timezoneId.isEmpty) {
+      return null;
+    }
+    final raw = alarm.targetAlarmTime?.trim() ?? '';
+    final parts = raw.split(':');
+    if (parts.length != 2) {
+      return null;
+    }
+    final hour = int.tryParse(parts[0].trim());
+    final minute = int.tryParse(parts[1].trim());
+    if (hour == null ||
+        minute == null ||
+        hour < 0 ||
+        hour >= 24 ||
+        minute < 0 ||
+        minute >= 60) {
+      return null;
+    }
+    return (hour: hour, minute: minute);
+  }
+
+  static tz.TZDateTime _toTargetTzNow(
+    tz.Location targetLocation,
+    DateTime currentTime, {
+    String? localTimezoneId,
+  }) {
+    if (localTimezoneId != null && localTimezoneId.isNotEmpty) {
+      final localLocation = tz.getLocation(localTimezoneId);
+      final localNow = tz.TZDateTime(
+        localLocation,
+        currentTime.year,
+        currentTime.month,
+        currentTime.day,
+        currentTime.hour,
+        currentTime.minute,
+        currentTime.second,
+        currentTime.millisecond,
+      );
+      return tz.TZDateTime.from(localNow, targetLocation);
+    }
+    return tz.TZDateTime.fromMillisecondsSinceEpoch(
+      targetLocation,
+      currentTime.millisecondsSinceEpoch,
+    );
+  }
+
+  static tz.TZDateTime _nextTargetZoneOccurrence(
+    AlarmModel alarm,
+    tz.Location targetLocation,
+    tz.TZDateTime targetNow,
+    int hour,
+    int minute, {
+    required bool treatCurrentMinuteAsPassed,
+  }) {
+    final targetNowMinute = tz.TZDateTime(
+      targetLocation,
+      targetNow.year,
+      targetNow.month,
+      targetNow.day,
+      targetNow.hour,
+      targetNow.minute,
+    );
+    bool isEligible(tz.TZDateTime candidate) => treatCurrentMinuteAsPassed
+        ? candidate.isAfter(targetNowMinute)
+        : !candidate.isBefore(targetNowMinute);
+
+    final targetToday = DateTime(
+      targetNow.year,
+      targetNow.month,
+      targetNow.day,
+    );
+    final hasRepeatDays = alarm.days.any((day) => day);
+    final parsedTargetDate = tryParseAlarmDate(alarm.targetAlarmDate ?? '');
+
+    if (parsedTargetDate != null) {
+      final targetDateUtc = DateTime.utc(
+        parsedTargetDate.year,
+        parsedTargetDate.month,
+        parsedTargetDate.day,
+      );
+      final targetTodayUtc = DateTime.utc(
+        targetToday.year,
+        targetToday.month,
+        targetToday.day,
+      );
+      final dateDaysDiff = targetDateUtc.difference(targetTodayUtc).inDays;
+      if (dateDaysDiff > 0 && (alarm.ringOn || !hasRepeatDays)) {
+        return tz.TZDateTime(
+          targetLocation,
+          parsedTargetDate.year,
+          parsedTargetDate.month,
+          parsedTargetDate.day,
+          hour,
+          minute,
+        );
+      }
+      if (dateDaysDiff == 0 && alarm.ringOn) {
+        final candidateToday = tz.TZDateTime(
+          targetLocation,
+          targetToday.year,
+          targetToday.month,
+          targetToday.day,
+          hour,
+          minute,
+        );
+        if (isEligible(candidateToday)) {
+          return candidateToday;
+        }
+      }
+    }
+
+    if (!hasRepeatDays || alarm.days.every((day) => day)) {
+      final candidateToday = tz.TZDateTime(
+        targetLocation,
+        targetToday.year,
+        targetToday.month,
+        targetToday.day,
+        hour,
+        minute,
+      );
+      if (isEligible(candidateToday)) {
+        return candidateToday;
+      }
+      return tz.TZDateTime(
+        targetLocation,
+        targetToday.year,
+        targetToday.month,
+        targetToday.day + 1,
+        hour,
+        minute,
+      );
+    }
+
+    final dayCount = alarm.days.length;
+    for (int i = 0; i <= dayCount; i++) {
+      final candidateDate = DateTime(
+        targetToday.year,
+        targetToday.month,
+        targetToday.day + i,
+      );
+      final dayIndex = candidateDate.weekday - 1;
+      if (dayIndex < dayCount && alarm.days[dayIndex]) {
+        final candidate = tz.TZDateTime(
+          targetLocation,
+          candidateDate.year,
+          candidateDate.month,
+          candidateDate.day,
+          hour,
+          minute,
+        );
+        if (isEligible(candidate)) {
+          return candidate;
+        }
+      }
+    }
+
+    return tz.TZDateTime(
+      targetLocation,
+      targetToday.year,
+      targetToday.month,
+      targetToday.day + 1,
+      hour,
+      minute,
+    );
+  }
+
   /// Returns the number of minutes until [alarm] next rings relative to [now].
   ///
   /// When [treatCurrentMinuteAsPassed] is `true`, an alarm matching the current
@@ -625,8 +794,41 @@ class Utils {
     AlarmModel alarm, {
     DateTime? now,
     bool treatCurrentMinuteAsPassed = false,
+    String? localTimezoneId,
   }) {
     final currentTime = now ?? DateTime.now();
+    final targetTime = _parseTargetHourMinute(alarm);
+    if (targetTime != null) {
+      try {
+        TimezoneUtils.ensureInitialized();
+        final targetLocation = tz.getLocation(alarm.timezoneId);
+        final targetNow = _toTargetTzNow(
+          targetLocation,
+          currentTime,
+          localTimezoneId: localTimezoneId,
+        );
+        final nextTarget = _nextTargetZoneOccurrence(
+          alarm,
+          targetLocation,
+          targetNow,
+          targetTime.hour,
+          targetTime.minute,
+          treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+        );
+        final targetNowMinute = tz.TZDateTime(
+          targetLocation,
+          targetNow.year,
+          targetNow.month,
+          targetNow.day,
+          targetNow.hour,
+          targetNow.minute,
+        );
+        return nextTarget.difference(targetNowMinute).inMinutes;
+      } catch (e) {
+        debugPrint('Error resolving target-zone minutes for alarm: $e');
+      }
+    }
+
     final currentMinutes = currentTime.hour * 60 + currentTime.minute;
     final daysUntil = _daysUntilNextOccurrence(
       alarm,
@@ -643,8 +845,46 @@ class Utils {
     AlarmModel alarm, {
     DateTime? now,
     bool treatCurrentMinuteAsPassed = false,
+    String? localTimezoneId,
   }) {
     final currentTime = now ?? DateTime.now();
+    final targetTime = _parseTargetHourMinute(alarm);
+    if (targetTime != null) {
+      try {
+        TimezoneUtils.ensureInitialized();
+        final targetLocation = tz.getLocation(alarm.timezoneId);
+        final targetNow = _toTargetTzNow(
+          targetLocation,
+          currentTime,
+          localTimezoneId: localTimezoneId,
+        );
+        final nextTarget = _nextTargetZoneOccurrence(
+          alarm,
+          targetLocation,
+          targetNow,
+          targetTime.hour,
+          targetTime.minute,
+          treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+        );
+        if (localTimezoneId != null && localTimezoneId.isNotEmpty) {
+          final localLocation = tz.getLocation(localTimezoneId);
+          final localTarget = tz.TZDateTime.from(nextTarget, localLocation);
+          return DateTime(
+            localTarget.year,
+            localTarget.month,
+            localTarget.day,
+            localTarget.hour,
+            localTarget.minute,
+          );
+        }
+        return DateTime.fromMillisecondsSinceEpoch(
+          nextTarget.millisecondsSinceEpoch,
+        );
+      } catch (e) {
+        debugPrint('Error resolving target-zone next occurrence: $e');
+      }
+    }
+
     final daysUntil = _daysUntilNextOccurrence(
       alarm,
       currentTime,
@@ -683,13 +923,104 @@ class Utils {
     );
   }
 
+  /// Verifies that a native-fired alarm timestamp belongs to an actual
+  /// occurrence of [alarm] so stale pre-reboot weekday caches never fire early.
+  static bool isScheduledTriggerValid(
+    AlarmModel alarm, {
+    required int scheduledTriggerAtMs,
+    Duration tolerance = const Duration(minutes: 5),
+  }) {
+    if (scheduledTriggerAtMs <= 0 ||
+        !alarm.isEnabled ||
+        alarm.minutesSinceMidnight < 0) {
+      return false;
+    }
+    final scheduledAt = DateTime.fromMillisecondsSinceEpoch(scheduledTriggerAtMs);
+    final expected = getNextOccurrenceDateTime(
+      alarm,
+      now: scheduledAt.subtract(const Duration(minutes: 1)),
+      treatCurrentMinuteAsPassed: false,
+    );
+    return (expected.difference(scheduledAt)).abs() <= tolerance;
+  }
+
   static int? _minutesSinceRecentOccurrence(
     AlarmModel alarm,
     DateTime currentTime, {
     int maxLookbackMinutes = 60,
+    String? localTimezoneId,
   }) {
     if (alarm.minutesSinceMidnight < 0) {
       return null;
+    }
+
+    final targetTime = _parseTargetHourMinute(alarm);
+    if (targetTime != null) {
+      try {
+        TimezoneUtils.ensureInitialized();
+        final targetLocation = tz.getLocation(alarm.timezoneId);
+        final targetNow = _toTargetTzNow(
+          targetLocation,
+          currentTime,
+          localTimezoneId: localTimezoneId,
+        );
+        final hasRepeatDays = alarm.days.any((day) => day);
+        final parsedTargetDate = tryParseAlarmDate(alarm.targetAlarmDate ?? '');
+
+        for (int dayOffset = 0; dayOffset <= 1; dayOffset++) {
+          final candidateDate = DateTime(
+            targetNow.year,
+            targetNow.month,
+            targetNow.day - dayOffset,
+          );
+          final candidateOccurrence = tz.TZDateTime(
+            targetLocation,
+            candidateDate.year,
+            candidateDate.month,
+            candidateDate.day,
+            targetTime.hour,
+            targetTime.minute,
+          );
+          if (targetNow.isBefore(candidateOccurrence)) {
+            continue;
+          }
+          final elapsed = targetNow.difference(candidateOccurrence).inMinutes;
+          if (elapsed > maxLookbackMinutes) {
+            continue;
+          }
+
+          bool isRingOnDateMatch = false;
+          if (parsedTargetDate != null) {
+            final candidateUtc = DateTime.utc(
+              candidateDate.year,
+              candidateDate.month,
+              candidateDate.day,
+            );
+            final parsedUtc = DateTime.utc(
+              parsedTargetDate.year,
+              parsedTargetDate.month,
+              parsedTargetDate.day,
+            );
+            if ((alarm.ringOn || !hasRepeatDays) &&
+                parsedUtc.isAfter(candidateUtc)) {
+              continue;
+            }
+            isRingOnDateMatch = alarm.ringOn && candidateUtc == parsedUtc;
+          }
+
+          if (hasRepeatDays && !isRingOnDateMatch) {
+            final dayIndex = candidateDate.weekday - 1;
+            if (dayIndex >= alarm.days.length || !alarm.days[dayIndex]) {
+              continue;
+            }
+          }
+
+          return elapsed;
+        }
+        return null;
+      } catch (e) {
+        debugPrint('Error checking recent target-zone occurrence: $e');
+      }
     }
 
     final hasRepeatDays = alarm.days.any((day) => day);
@@ -767,14 +1098,36 @@ class Utils {
       final duration = entry['offsetDuration'] is num
           ? (entry['offsetDuration'] as num).toInt()
           : 0;
-      final isBefore = entry['isOffsetBefore'] is bool
-          ? entry['isOffsetBefore'] as bool
-          : true;
+      final isBefore = TimezoneUtils.parseIsOffsetBefore(
+        entry['isOffsetBefore'],
+      );
       final offsettedTime = entry['offsettedTime']?.toString() ?? '';
       normalized.add('$userId|$duration|$isBefore|$offsettedTime');
     }
     normalized.sort();
     return normalized;
+  }
+
+  static String scheduleRevisionKey(AlarmModel alarm) {
+    final daysMask = alarm.days.map((d) => d ? '1' : '0').join();
+    final offsets = alarm.isSharedAlarmEnabled
+        ? _canonicalOffsetDetails(alarm.offsetDetails).join(';')
+        : '';
+    return [
+      alarm.alarmTime,
+      alarm.minutesSinceMidnight,
+      alarm.alarmDate,
+      alarm.ringOn,
+      alarm.isSharedAlarmEnabled,
+      alarm.isTimezoneEnabled,
+      alarm.timezoneId,
+      alarm.targetTimezoneOffset,
+      alarm.targetAlarmTime ?? '',
+      alarm.targetAlarmDate ?? '',
+      alarm.mainAlarmTime ?? '',
+      daysMask,
+      offsets,
+    ].join('|');
   }
 
   /// Returns whether [a] and [b] represent the same schedule-defining fields
@@ -789,6 +1142,8 @@ class Utils {
         a.isTimezoneEnabled != b.isTimezoneEnabled ||
         a.timezoneId != b.timezoneId ||
         a.targetTimezoneOffset != b.targetTimezoneOffset ||
+        (a.targetAlarmTime ?? '') != (b.targetAlarmTime ?? '') ||
+        (a.targetAlarmDate ?? '') != (b.targetAlarmDate ?? '') ||
         (a.mainAlarmTime ?? '') != (b.mainAlarmTime ?? '') ||
         a.days.length != b.days.length) {
       return false;

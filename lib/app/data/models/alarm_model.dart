@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart' as firestore;
 
 import 'package:isar/isar.dart';
 import 'package:ultimate_alarm_clock/app/data/models/user_model.dart';
+import 'package:ultimate_alarm_clock/app/utils/timezone_utils.dart';
 
 part 'alarm_model.g.dart';
 
@@ -70,6 +71,12 @@ class AlarmModel {
   late bool isTimezoneEnabled;
   late int targetTimezoneOffset;
   late int smartControlCombinationType;
+  String? targetAlarmTime;
+  String? targetAlarmDate;
+  @ignore
+  String? mainTargetAlarmTime;
+  @ignore
+  String? mainTargetAlarmDate;
   @ignore
   List<Map>? offsetDetails;
 
@@ -132,7 +139,11 @@ class AlarmModel {
       this.timezoneId = '',
       this.isTimezoneEnabled = false,
       this.targetTimezoneOffset = 0,
-      this.smartControlCombinationType = 0});
+      this.smartControlCombinationType = 0,
+      this.targetAlarmTime,
+      this.targetAlarmDate,
+      this.mainTargetAlarmTime,
+      this.mainTargetAlarmDate});
 
   AlarmModel.fromDocumentSnapshot({
     required firestore.DocumentSnapshot documentSnapshot,
@@ -250,6 +261,36 @@ class AlarmModel {
     targetTimezoneOffset = _asInt(data['targetTimezoneOffset'], 0);
     smartControlCombinationType =
         _asInt(data['smartControlCombinationType'], 0);
+    final rawTargetTime = data['targetAlarmTime']?.toString().trim();
+    final rawTargetDate = data['targetAlarmDate']?.toString().trim();
+    mainTargetAlarmTime =
+        (rawTargetTime != null && rawTargetTime.isNotEmpty) ? rawTargetTime : null;
+    mainTargetAlarmDate =
+        (rawTargetDate != null && rawTargetDate.isNotEmpty) ? rawTargetDate : null;
+    targetAlarmTime = mainTargetAlarmTime;
+    targetAlarmDate = mainTargetAlarmDate;
+    if (isSharedAlarmEnabled &&
+        user != null &&
+        isTimezoneEnabled &&
+        timezoneId.isNotEmpty &&
+        mainTargetAlarmTime != null &&
+        offsetDetails != null) {
+      final memberOffset = TimezoneUtils.extractMemberOffset(
+        offsetDetails,
+        user.id,
+      );
+      if (memberOffset != null && memberOffset.offsetDuration != 0) {
+        final shifted = TimezoneUtils.shiftTargetWallClock(
+          targetAlarmTime: mainTargetAlarmTime!,
+          targetAlarmDate: mainTargetAlarmDate,
+          timezoneId: timezoneId,
+          offsetDuration: memberOffset.offsetDuration,
+          isOffsetBefore: memberOffset.isOffsetBefore,
+        );
+        targetAlarmTime = shifted.targetAlarmTime;
+        targetAlarmDate = shifted.targetAlarmDate;
+      }
+    }
   }
 
   AlarmModel fromMapSQFlite(Map<String, dynamic> map) {
@@ -314,6 +355,8 @@ class AlarmModel {
       isTimezoneEnabled: map['isTimezoneEnabled'] == 1,
       targetTimezoneOffset: map['targetTimezoneOffset'] ?? 0,
       smartControlCombinationType: map['smartControlCombinationType'] ?? 0,
+      targetAlarmTime: map['targetAlarmTime']?.toString(),
+      targetAlarmDate: map['targetAlarmDate']?.toString(),
     );
   }
 
@@ -378,6 +421,8 @@ class AlarmModel {
       'isTimezoneEnabled': isTimezoneEnabled ? 1 : 0,
       'targetTimezoneOffset': targetTimezoneOffset,
       'smartControlCombinationType': smartControlCombinationType,
+      'targetAlarmTime': targetAlarmTime,
+      'targetAlarmDate': targetAlarmDate,
     };
   }
 
@@ -457,6 +502,14 @@ class AlarmModel {
     targetTimezoneOffset = _asInt(data['targetTimezoneOffset'], 0);
     smartControlCombinationType =
         _asInt(data['smartControlCombinationType'], 0);
+    final mapTargetTime = data['targetAlarmTime']?.toString().trim();
+    final mapTargetDate = data['targetAlarmDate']?.toString().trim();
+    mainTargetAlarmTime =
+        (mapTargetTime != null && mapTargetTime.isNotEmpty) ? mapTargetTime : null;
+    mainTargetAlarmDate =
+        (mapTargetDate != null && mapTargetDate.isNotEmpty) ? mapTargetDate : null;
+    targetAlarmTime = mainTargetAlarmTime;
+    targetAlarmDate = mainTargetAlarmDate;
   }
 
   AlarmModel.fromJson(String alarmData, UserModel? user)
@@ -526,6 +579,10 @@ class AlarmModel {
       'isTimezoneEnabled': alarmRecord.isTimezoneEnabled,
       'targetTimezoneOffset': alarmRecord.targetTimezoneOffset,
       'smartControlCombinationType': alarmRecord.smartControlCombinationType,
+      'targetAlarmTime':
+          alarmRecord.mainTargetAlarmTime ?? alarmRecord.targetAlarmTime,
+      'targetAlarmDate':
+          alarmRecord.mainTargetAlarmDate ?? alarmRecord.targetAlarmDate,
     };
 
     if (alarmRecord.isSharedAlarmEnabled) {

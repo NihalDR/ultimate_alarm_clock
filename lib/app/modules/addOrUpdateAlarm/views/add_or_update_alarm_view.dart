@@ -1025,6 +1025,10 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                         .homeController.isProfile.value) {
                                       final persistence = controller
                                           .resolvePersistenceSchedule();
+                                      final targetStorage = controller
+                                          .resolveTargetStorageFields(
+                                        ringOn: persistence.ringOn,
+                                      );
                                       controller.syncUserOffsetDetails(
                                         persistence.effectiveDateTime,
                                       );
@@ -1144,6 +1148,10 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                             .targetTimezoneOffset.value,
                                         smartControlCombinationType: controller
                                             .smartControlCombinationType.value,
+                                        targetAlarmTime:
+                                            targetStorage.targetAlarmTime,
+                                        targetAlarmDate:
+                                            targetStorage.targetAlarmDate,
                                       );
 
                                       if (controller

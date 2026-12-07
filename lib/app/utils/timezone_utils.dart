@@ -27,8 +27,19 @@ class TimezoneUtils {
     }
   }
 
+  static void ensureInitialized() {
+    _ensureInitialized();
+  }
+
   static Future<void> init() async {
     _ensureInitialized();
+  }
+
+  static bool parseIsOffsetBefore(dynamic raw, {bool fallback = true}) {
+    if (raw is bool) return raw;
+    if (raw is int) return raw == 1;
+    if (raw is num) return raw.toInt() == 1;
+    return fallback;
   }
 
   static List<TimezoneData> getCommonTimezones() {
@@ -475,7 +486,7 @@ class TimezoneUtils {
     }
   }
 
-  static DateTime _convertWallClockBetweenTimezones({
+  static tz.TZDateTime _convertWallClockToTzDateTime({
     required DateTime date,
     required TimeOfDay time,
     required String fromTimezoneId,
@@ -494,9 +505,41 @@ class TimezoneUtils {
       time.minute,
     );
 
-    final targetTZDateTime = tz.TZDateTime.from(sourceTZDateTime, toLocation);
+    return tz.TZDateTime.from(sourceTZDateTime, toLocation);
+  }
 
-    return DateTime(
+  static DateTime _wallClockDateTime(
+    int year,
+    int month,
+    int day,
+    int hour,
+    int minute,
+  ) {
+    final candidate = DateTime(year, month, day, hour, minute);
+    if (candidate.year != year ||
+        candidate.month != month ||
+        candidate.day != day ||
+        candidate.hour != hour ||
+        candidate.minute != minute) {
+      return DateTime.utc(year, month, day, hour, minute);
+    }
+    return candidate;
+  }
+
+  static DateTime _convertWallClockBetweenTimezones({
+    required DateTime date,
+    required TimeOfDay time,
+    required String fromTimezoneId,
+    required String toTimezoneId,
+  }) {
+    final targetTZDateTime = _convertWallClockToTzDateTime(
+      date: date,
+      time: time,
+      fromTimezoneId: fromTimezoneId,
+      toTimezoneId: toTimezoneId,
+    );
+
+    return _wallClockDateTime(
       targetTZDateTime.year,
       targetTZDateTime.month,
       targetTZDateTime.day,
@@ -629,10 +672,7 @@ class TimezoneUtils {
       final duration = rawDuration is num
           ? rawDuration.toInt()
           : int.tryParse(rawDuration?.toString() ?? '') ?? 0;
-      final rawIsBefore = entry['isOffsetBefore'];
-      final isBefore = rawIsBefore is bool
-          ? rawIsBefore
-          : (rawIsBefore is int ? rawIsBefore == 1 : true);
+      final isBefore = parseIsOffsetBefore(entry['isOffsetBefore']);
       return (offsetDuration: duration, isOffsetBefore: isBefore);
     }
     return null;
@@ -841,6 +881,199 @@ class TimezoneUtils {
         selectedDate: restoredLocalDate,
         selectedTime: baseLocalDateTime,
         isFutureDate: hasPendingStoredOverride,
+      );
+    }
+  }
+
+  /// Resolves the target-zone time/date fields to persist alongside converted
+  /// local fields so repeating alarms keep their target clock across device DST
+  /// changes and ambiguous local fall-back hours stay distinct.
+  static ({String? targetAlarmTime, String? targetAlarmDate})
+      resolveTargetStorageFields({
+    required DateTime selectedTime,
+    required DateTime selectedDate,
+    required bool isFutureDate,
+    required bool isTimezoneEnabled,
+    required String targetTimezoneId,
+    required bool ringOn,
+  }) {
+    if (!isTimezoneEnabled || targetTimezoneId.isEmpty) {
+      return (targetAlarmTime: null, targetAlarmDate: null);
+    }
+    final formattedTime =
+        '${selectedTime.hour.toString().padLeft(2, '0')}:${selectedTime.minute.toString().padLeft(2, '0')}';
+    final formattedDate = (isFutureDate || ringOn)
+        ? '${selectedDate.year.toString().padLeft(4, '0')}-${selectedDate.month.toString().padLeft(2, '0')}-${selectedDate.day.toString().padLeft(2, '0')}'
+        : '';
+    return (
+      targetAlarmTime: formattedTime,
+      targetAlarmDate: formattedDate,
+    );
+  }
+
+  /// Restores editor fields directly from persisted target-zone fields when
+  /// available, avoiding lossy reverse conversion across local DST fall-back
+  /// repeated hours.
+  static ({DateTime selectedDate, DateTime selectedTime, bool isFutureDate})
+      restoreEditorScheduleFromTarget({
+    required TimeOfDay storedTargetTime,
+    required DateTime? storedTargetDate,
+    required bool storedRingOn,
+    required String targetTimezoneId,
+    required String localTimezoneId,
+    DateTime? now,
+  }) {
+    _ensureInitialized();
+    final currentNow = now ?? DateTime.now();
+    DateTime targetTodayOnly;
+    tz.TZDateTime targetNowMinute;
+    try {
+      final targetLocation = tz.getLocation(targetTimezoneId);
+      if (localTimezoneId.isNotEmpty) {
+        final localLocation = tz.getLocation(localTimezoneId);
+        final localNow = tz.TZDateTime(
+          localLocation,
+          currentNow.year,
+          currentNow.month,
+          currentNow.day,
+          currentNow.hour,
+          currentNow.minute,
+        );
+        targetNowMinute = tz.TZDateTime.from(localNow, targetLocation);
+      } else {
+        targetNowMinute = tz.TZDateTime.fromMillisecondsSinceEpoch(
+          targetLocation,
+          currentNow.millisecondsSinceEpoch,
+        );
+      }
+      targetTodayOnly = DateTime(
+        targetNowMinute.year,
+        targetNowMinute.month,
+        targetNowMinute.day,
+      );
+      final resolvedTargetDate = storedTargetDate != null
+          ? DateTime(
+              storedTargetDate.year,
+              storedTargetDate.month,
+              storedTargetDate.day,
+            )
+          : targetTodayOnly;
+      final targetScheduledTz = tz.TZDateTime(
+        targetLocation,
+        resolvedTargetDate.year,
+        resolvedTargetDate.month,
+        resolvedTargetDate.day,
+        storedTargetTime.hour,
+        storedTargetTime.minute,
+      );
+      final hasPendingOverride = resolvedTargetDate.isAfter(targetTodayOnly) ||
+          (storedRingOn && !targetScheduledTz.isBefore(targetNowMinute));
+      return (
+        selectedDate: resolvedTargetDate,
+        selectedTime: _wallClockDateTime(
+          resolvedTargetDate.year,
+          resolvedTargetDate.month,
+          resolvedTargetDate.day,
+          storedTargetTime.hour,
+          storedTargetTime.minute,
+        ),
+        isFutureDate: hasPendingOverride,
+      );
+    } catch (e) {
+      debugPrint('Error restoring direct target schedule: $e');
+      final fallbackDate = storedTargetDate ??
+          DateTime(currentNow.year, currentNow.month, currentNow.day);
+      return (
+        selectedDate: DateTime(
+          fallbackDate.year,
+          fallbackDate.month,
+          fallbackDate.day,
+        ),
+        selectedTime: _wallClockDateTime(
+          fallbackDate.year,
+          fallbackDate.month,
+          fallbackDate.day,
+          storedTargetTime.hour,
+          storedTargetTime.minute,
+        ),
+        isFutureDate: storedRingOn,
+      );
+    }
+  }
+
+  /// Shifts a persisted target-zone time/date by [offsetDuration] minutes in
+  /// [timezoneId] so shared-alarm member offsets preserve target-zone DST rules.
+  static ({String targetAlarmTime, String? targetAlarmDate})
+      shiftTargetWallClock({
+    required String targetAlarmTime,
+    String? targetAlarmDate,
+    required String timezoneId,
+    required int offsetDuration,
+    required bool isOffsetBefore,
+  }) {
+    if (offsetDuration == 0 || timezoneId.isEmpty) {
+      return (
+        targetAlarmTime: targetAlarmTime,
+        targetAlarmDate: targetAlarmDate,
+      );
+    }
+    final parts = targetAlarmTime.split(':');
+    if (parts.length != 2) {
+      return (
+        targetAlarmTime: targetAlarmTime,
+        targetAlarmDate: targetAlarmDate,
+      );
+    }
+    final hour = int.tryParse(parts[0].trim());
+    final minute = int.tryParse(parts[1].trim());
+    if (hour == null || minute == null) {
+      return (
+        targetAlarmTime: targetAlarmTime,
+        targetAlarmDate: targetAlarmDate,
+      );
+    }
+    try {
+      _ensureInitialized();
+      final location = tz.getLocation(timezoneId);
+      DateTime baseDate;
+      final dateStr = targetAlarmDate?.trim() ?? '';
+      final dateParts = dateStr.split('-');
+      final hasExplicitDate = dateParts.length == 3 &&
+          int.tryParse(dateParts[0]) != null &&
+          int.tryParse(dateParts[1]) != null &&
+          int.tryParse(dateParts[2]) != null;
+      if (hasExplicitDate) {
+        baseDate = DateTime(
+          int.parse(dateParts[0]),
+          int.parse(dateParts[1]),
+          int.parse(dateParts[2]),
+        );
+      } else {
+        final nowTz = tz.TZDateTime.now(location);
+        baseDate = DateTime(nowTz.year, nowTz.month, nowTz.day);
+      }
+      final baseTz = tz.TZDateTime(
+        location,
+        baseDate.year,
+        baseDate.month,
+        baseDate.day,
+        hour,
+        minute,
+      );
+      final delta = Duration(minutes: offsetDuration);
+      final shifted =
+          isOffsetBefore ? baseTz.subtract(delta) : baseTz.add(delta);
+      final shiftedTime =
+          '${shifted.hour.toString().padLeft(2, '0')}:${shifted.minute.toString().padLeft(2, '0')}';
+      final shiftedDate = hasExplicitDate
+          ? '${shifted.year.toString().padLeft(4, '0')}-${shifted.month.toString().padLeft(2, '0')}-${shifted.day.toString().padLeft(2, '0')}'
+          : targetAlarmDate;
+      return (targetAlarmTime: shiftedTime, targetAlarmDate: shiftedDate);
+    } catch (e) {
+      debugPrint('Error shifting target wall clock: $e');
+      return (
+        targetAlarmTime: targetAlarmTime,
+        targetAlarmDate: targetAlarmDate,
       );
     }
   }

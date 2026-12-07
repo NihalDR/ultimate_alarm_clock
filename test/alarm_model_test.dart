@@ -2,11 +2,11 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:isar/isar.dart';
 import 'package:ultimate_alarm_clock/app/data/models/alarm_model.dart';
 import 'package:ultimate_alarm_clock/app/utils/timezone_utils.dart';
+import 'package:ultimate_alarm_clock/app/utils/utils.dart';
 
 void main() {
   group('AlarmModel serialization and coercion', () {
@@ -131,8 +131,17 @@ void main() {
             : Directory.fromUri(
                 packageConfigFile.uri.resolve(rootUri.toString()),
               );
-        final libPath = '${pkgDir.path}/linux/libisar.so';
-        await Isar.initializeIsarCore(libraries: {Abi.linuxX64: libPath});
+        final libPath = Platform.isLinux
+            ? '${pkgDir.path}/linux/libisar.so'
+            : Platform.isMacOS
+                ? '${pkgDir.path}/macos/libisar.dylib'
+                : Platform.isWindows
+                    ? '${pkgDir.path}/windows/isar.dll'
+                    : null;
+        if (libPath == null || !File(libPath).existsSync()) {
+          return;
+        }
+        await Isar.initializeIsarCore(libraries: {Abi.current(): libPath});
         await TimezoneUtils.init();
 
         final tempDir = await Directory.systemTemp.createTemp('isar_tz_test_');
@@ -167,8 +176,10 @@ void main() {
             'ringOn': saveSchedule.ringOn,
             'isTimezoneEnabled': true,
             'timezoneId': 'UTC',
-            'targetTimezoneOffset': 0,
+            'targetTimezoneOffset': -330,
             'smartControlCombinationType': 1,
+            'targetAlarmTime': '08:00',
+            'targetAlarmDate': '2026-06-08',
           });
 
           await isar.writeTxn(() async {
@@ -182,15 +193,26 @@ void main() {
           expect(reopened, isNotNull);
           expect(reopened!.isTimezoneEnabled, isTrue);
           expect(reopened.timezoneId, 'UTC');
+          expect(reopened.targetTimezoneOffset, -330);
           expect(reopened.smartControlCombinationType, 1);
           expect(reopened.alarmTime, '13:30');
+          expect(reopened.mainAlarmTime, '13:30');
           expect(reopened.minutesSinceMidnight, 810);
+          expect(reopened.targetAlarmTime, '08:00');
+          expect(reopened.targetAlarmDate, '2026-06-08');
+
+          final reopenedDate = Utils.tryParseAlarmDate(reopened.alarmDate);
+          final reopenedTime = Utils.stringToTimeOfDay(reopened.alarmTime);
+          final reopenedMainTime = (reopened.mainAlarmTime != null &&
+                  reopened.mainAlarmTime!.isNotEmpty)
+              ? Utils.stringToTimeOfDay(reopened.mainAlarmTime!)
+              : null;
 
           final restored = TimezoneUtils.restoreEditorScheduleFromLocal(
-            storedAlarmDate: DateTime(2026, 6, 8),
-            storedAlarmTime: const TimeOfDay(hour: 13, minute: 30),
-            storedMainAlarmTime: const TimeOfDay(hour: 13, minute: 30),
-            isSharedAlarmEnabled: false,
+            storedAlarmDate: reopenedDate,
+            storedAlarmTime: reopenedTime,
+            storedMainAlarmTime: reopenedMainTime,
+            isSharedAlarmEnabled: reopened.isSharedAlarmEnabled,
             offsetDuration: 0,
             isOffsetBefore: true,
             storedRingOn: reopened.ringOn,
@@ -199,7 +221,7 @@ void main() {
             localTimezoneId: 'Asia/Kolkata',
             now: DateTime(2026, 6, 8, 12, 0),
           );
-          expect(restored.selectedDate, DateTime(2026, 6, 8));
+          expect(restored.selectedDate, reopenedDate);
           expect(restored.selectedTime.hour, 8);
           expect(restored.selectedTime.minute, 0);
         } finally {

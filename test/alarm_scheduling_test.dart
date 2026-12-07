@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -2230,12 +2231,22 @@ void main() {
         expect(ownerIgnore.deleteDocument, isFalse);
         expect(ownerIgnore.updateFields, isNotNull);
         expect(ownerIgnore.updateFields!.containsKey('isEnabled'), isFalse);
-        expect(ownerIgnore.updateFields!.containsKey('dismissedByUsers'), isTrue);
+        expect(
+          ownerIgnore.updateFields!['dismissedByUsers'],
+          equals(FieldValue.arrayUnion(['owner-a'])),
+        );
+        expect(
+          ownerIgnore.updateFields!['dismissalScheduleRevision'],
+          isA<String>()
+              .having((s) => s.isNotEmpty, 'non-empty revision', isTrue),
+        );
 
         // 2. Dismissed filter excludes owner-a while keeping member-b active
         final afterOwnerDismissRaw = <String, dynamic>{
           ...rawDoc,
           'dismissedByUsers': ['owner-a'],
+          'dismissalScheduleRevision':
+              ownerIgnore.updateFields!['dismissalScheduleRevision'],
         };
         expect(
           FirestoreDb.isRawDataDismissedByUser(afterOwnerDismissRaw, 'owner-a'),
@@ -2308,6 +2319,233 @@ void main() {
         );
         expect(globalDisable.committed, isTrue);
         expect(globalDisable.updateFields, {'isEnabled': false});
+      },
+    );
+
+    test(
+      'Timezone DST & fallback fixes: target repeating DST constancy, fallback disambiguation, gap wall-clock preservation, and readiness gate',
+      () async {
+        // 1. Repeating target-zone alarm keeps 08:00 UTC across device DST (NY winter EST vs summer EDT)
+        final dailyUtc0800 = _buildAlarm(
+          id: 'utc-0800-daily',
+          hour: 3,
+          minute: 0,
+          days: List<bool>.filled(7, true),
+        )
+          ..isTimezoneEnabled = true
+          ..timezoneId = 'UTC'
+          ..targetAlarmTime = '08:00'
+          ..targetAlarmDate = '';
+
+        final winterOccurrence = Utils.getNextOccurrenceDateTime(
+          dailyUtc0800,
+          now: DateTime(2026, 1, 15, 2, 0),
+          localTimezoneId: 'America/New_York',
+        );
+        expect(winterOccurrence, DateTime(2026, 1, 15, 3, 0));
+
+        final summerOccurrence = Utils.getNextOccurrenceDateTime(
+          dailyUtc0800,
+          now: DateTime(2026, 7, 15, 2, 0),
+          localTimezoneId: 'America/New_York',
+        );
+        expect(summerOccurrence, DateTime(2026, 7, 15, 4, 0));
+
+        // 2. Fall-back repeated local hour (Nov 1, 2026 in NY: 05:30 UTC vs 06:30 UTC both = 01:30 local)
+        final nov1Early = _buildAlarm(
+          id: 'nov1-0530',
+          hour: 1,
+          minute: 30,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2026-11-01 ',
+          ringOn: true,
+        )
+          ..isTimezoneEnabled = true
+          ..timezoneId = 'UTC'
+          ..targetAlarmTime = '05:30'
+          ..targetAlarmDate = '2026-11-01';
+
+        final nov1Late = _buildAlarm(
+          id: 'nov1-0630',
+          hour: 1,
+          minute: 30,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2026-11-01 ',
+          ringOn: true,
+        )
+          ..isTimezoneEnabled = true
+          ..timezoneId = 'UTC'
+          ..targetAlarmTime = '06:30'
+          ..targetAlarmDate = '2026-11-01';
+
+        expect(Utils.hasMatchingAlarmSchedule(nov1Early, nov1Late), isFalse);
+
+        final earlyInstant = Utils.getNextOccurrenceDateTime(
+          nov1Early,
+          now: DateTime(2026, 11, 1, 1, 0),
+        );
+        final lateInstant = Utils.getNextOccurrenceDateTime(
+          nov1Late,
+          now: DateTime(2026, 11, 1, 1, 0),
+        );
+        expect(lateInstant.difference(earlyInstant), const Duration(hours: 1));
+
+        final restoredEarly = TimezoneUtils.restoreEditorScheduleFromTarget(
+          storedTargetTime: const TimeOfDay(hour: 5, minute: 30),
+          storedTargetDate: DateTime(2026, 11, 1),
+          storedRingOn: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'America/New_York',
+          now: DateTime(2026, 11, 1, 1, 0),
+        );
+        final restoredLate = TimezoneUtils.restoreEditorScheduleFromTarget(
+          storedTargetTime: const TimeOfDay(hour: 6, minute: 30),
+          storedTargetDate: DateTime(2026, 11, 1),
+          storedRingOn: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'America/New_York',
+          now: DateTime(2026, 11, 1, 1, 0),
+        );
+        expect(restoredEarly.selectedTime.hour, 5);
+        expect(restoredEarly.selectedTime.minute, 30);
+        expect(restoredLate.selectedTime.hour, 6);
+        expect(restoredLate.selectedTime.minute, 30);
+
+        // 3. Spring-forward gap wall clock preservation
+        final springTarget = TimezoneUtils.convertLocalDateTimeToTarget(
+          localDate: DateTime(2027, 3, 14),
+          localTime: const TimeOfDay(hour: 2, minute: 30),
+          localTimezoneId: 'UTC',
+          targetTimezoneId: 'UTC',
+        );
+        expect(springTarget.hour, 2);
+        expect(springTarget.minute, 30);
+
+        // 4. Unified parseIsOffsetBefore handles bool and int consistently
+        expect(TimezoneUtils.parseIsOffsetBefore(0), isFalse);
+        expect(TimezoneUtils.parseIsOffsetBefore(1), isTrue);
+        expect(TimezoneUtils.parseIsOffsetBefore(false), isFalse);
+
+        // 5. New controller keeps isScheduleReady = false until initializeTimezone completes
+        Get.reset();
+        Get.testMode = true;
+        Get.put<GetStorageProvider>(_TestGetStorageProvider());
+        Get.put<ThemeController>(_TestThemeController());
+        Get.put<HomeController>(_TestHomeController());
+        Get.put<SettingsController>(_TestSettingsController());
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('ulticlock'),
+          (call) async =>
+              call.method == 'getDeviceTimezone' ? 'Asia/Kolkata' : null,
+        );
+        try {
+          final newController = AddOrUpdateAlarmController();
+          expect(newController.isScheduleReady.value, isFalse);
+          await newController.initializeTimezone();
+          expect(newController.isScheduleReady.value, isTrue);
+        } finally {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(const MethodChannel('ulticlock'), null);
+          Get.reset();
+        }
+      },
+    );
+
+    test(
+      'Persistence & trigger guards: buildSharedUpdatePayload resets dismissals on schedule change, post-commit SQLite swallows failure, executeLocalDisableRetry tracks isarCommitted, and isScheduledTriggerValid blocks stale triggers',
+      () async {
+        // 1. buildSharedUpdatePayload clears dismissedByUsers on schedule edit but preserves on label edit
+        final baseAlarm = _buildAlarm(
+          id: 'shared-rev-1',
+          firestoreId: 'shared-rev-1',
+          hour: 8,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+        )
+          ..label = 'Original'
+          ..isSharedAlarmEnabled = true;
+        final liveDoc = {
+          ...AlarmModel.toMap(baseAlarm),
+          'dismissedByUsers': ['owner-a'],
+          'dismissalScheduleRevision': Utils.scheduleRevisionKey(baseAlarm),
+        };
+
+        final labelOnlyEdit = AlarmModel.fromMap(AlarmModel.toMap(baseAlarm))
+          ..label = 'Renamed';
+        final labelPayload = FirestoreDb.buildSharedUpdatePayload(
+          liveData: liveDoc,
+          alarmRecord: labelOnlyEdit,
+        );
+        expect(labelPayload['dismissedByUsers'], ['owner-a']);
+
+        final scheduleEdit = AlarmModel.fromMap(AlarmModel.toMap(baseAlarm))
+          ..alarmTime = '08:30'
+          ..minutesSinceMidnight = 510;
+        final schedulePayload = FirestoreDb.buildSharedUpdatePayload(
+          liveData: liveDoc,
+          alarmRecord: scheduleEdit,
+        );
+        expect(schedulePayload['dismissedByUsers'], isEmpty);
+
+        // Stale dismissalScheduleRevision in rawData no longer suppresses user
+        final mismatchedLiveRaw = {
+          ...AlarmModel.toMap(scheduleEdit),
+          'dismissedByUsers': ['owner-a'],
+          'dismissalScheduleRevision': Utils.scheduleRevisionKey(baseAlarm),
+        };
+        expect(
+          FirestoreDb.isRawDataDismissedByUser(mismatchedLiveRaw, 'owner-a'),
+          isFalse,
+        );
+
+        // 2. Post-commit SQLite sync absorbs mirror failure cleanly
+        final syncSucceeded = await FirestoreDb.runPostCommitSqliteSync(
+          () async => throw StateError('sqlite locked'),
+        );
+        expect(syncSucceeded, isFalse);
+
+        // 3. executeLocalDisableRetry preserves isarCommitted when SQLite fails after Isar commits
+        final partialOutcome = await IsarDb.executeLocalDisableRetry(
+          repairSqliteOnly: false,
+          prepareIsarDisabled: () async => true,
+          disableSqlite: () async => throw StateError('sqlite busy'),
+        );
+        expect(partialOutcome.isarCommitted, isTrue);
+        expect(partialOutcome.persisted, isFalse);
+        expect(partialOutcome.conflicted, isFalse);
+
+        final repairedOutcome = await IsarDb.executeLocalDisableRetry(
+          repairSqliteOnly: partialOutcome.isarCommitted,
+          prepareIsarDisabled: () async => true,
+          disableSqlite: () async => (sqliteCommitted: true, conflicted: false),
+        );
+        expect(repairedOutcome.persisted, isTrue);
+        expect(repairedOutcome.conflicted, isFalse);
+
+        // 4. isScheduledTriggerValid allows matching weekday/date and blocks wrong-day trigger
+        final thursday0800 = _buildAlarm(
+          id: 'thu-0800',
+          hour: 8,
+          minute: 0,
+          days: [false, false, false, true, false, false, false],
+        );
+        final thursdayMs = DateTime(2026, 12, 10, 8, 0).millisecondsSinceEpoch;
+        final tuesdayMs = DateTime(2026, 12, 8, 8, 0).millisecondsSinceEpoch;
+        expect(
+          Utils.isScheduledTriggerValid(
+            thursday0800,
+            scheduledTriggerAtMs: thursdayMs,
+          ),
+          isTrue,
+        );
+        expect(
+          Utils.isScheduledTriggerValid(
+            thursday0800,
+            scheduledTriggerAtMs: tuesdayMs,
+          ),
+          isFalse,
+        );
       },
     );
   });

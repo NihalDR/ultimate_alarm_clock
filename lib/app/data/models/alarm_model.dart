@@ -78,6 +78,8 @@ class AlarmModel {
   @ignore
   String? mainTargetAlarmDate;
   @ignore
+  DateTime? targetShiftedInstant;
+  @ignore
   int memberOffsetMinutes = 0;
   @ignore
   bool memberOffsetBefore = true;
@@ -147,7 +149,8 @@ class AlarmModel {
       this.targetAlarmTime,
       this.targetAlarmDate,
       this.mainTargetAlarmTime,
-      this.mainTargetAlarmDate});
+      this.mainTargetAlarmDate,
+      this.targetShiftedInstant});
 
   AlarmModel.fromDocumentSnapshot({
     required firestore.DocumentSnapshot documentSnapshot,
@@ -294,6 +297,8 @@ class AlarmModel {
           );
           targetAlarmTime = shifted.targetAlarmTime;
           targetAlarmDate = shifted.targetAlarmDate;
+          targetShiftedInstant =
+              mainTargetAlarmDate != null ? shifted.shiftedInstant : null;
         }
       }
     }

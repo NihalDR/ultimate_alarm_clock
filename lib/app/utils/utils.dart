@@ -722,15 +722,25 @@ class Utils {
         targetToday.day,
       );
       final dateDaysDiff = targetDateUtc.difference(targetTodayUtc).inDays;
-      final baseDated = tz.TZDateTime(
-        targetLocation,
-        parsedTargetDate.year,
-        parsedTargetDate.month,
-        parsedTargetDate.day,
-        hour,
-        minute,
-      );
-      final shiftedDated = _applyMemberOffsetTz(baseDated, alarm);
+      final hasExplicitOffsetInstant = alarm.targetShiftedInstant != null &&
+          (alarm.mainTargetAlarmTime == null ||
+              alarm.mainTargetAlarmTime!.isEmpty);
+      final shiftedDated = hasExplicitOffsetInstant
+          ? tz.TZDateTime.fromMillisecondsSinceEpoch(
+              targetLocation,
+              alarm.targetShiftedInstant!.millisecondsSinceEpoch,
+            )
+          : _applyMemberOffsetTz(
+              tz.TZDateTime(
+                targetLocation,
+                parsedTargetDate.year,
+                parsedTargetDate.month,
+                parsedTargetDate.day,
+                hour,
+                minute,
+              ),
+              alarm,
+            );
       if (dateDaysDiff > 0 && (alarm.ringOn || !hasRepeatDays)) {
         return shiftedDated;
       }
@@ -1153,6 +1163,23 @@ class Utils {
         final parsedTargetDate = tryParseAlarmDate(
           targetBase.dateRaw ?? alarm.targetAlarmDate ?? '',
         );
+        if (alarm.targetShiftedInstant != null &&
+            (alarm.mainTargetAlarmTime == null ||
+                alarm.mainTargetAlarmTime!.isEmpty) &&
+            parsedTargetDate != null &&
+            (alarm.ringOn || !hasRepeatDays)) {
+          final explicitInstant = tz.TZDateTime.fromMillisecondsSinceEpoch(
+            targetLocation,
+            alarm.targetShiftedInstant!.millisecondsSinceEpoch,
+          );
+          if (!targetNow.isBefore(explicitInstant)) {
+            final elapsed = targetNow.difference(explicitInstant).inMinutes;
+            if (elapsed <= maxLookbackMinutes) {
+              return elapsed;
+            }
+          }
+          return null;
+        }
 
         for (int dayOffset = -1; dayOffset <= 2; dayOffset++) {
           final candidateDate = DateTime(

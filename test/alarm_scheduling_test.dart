@@ -2819,7 +2819,34 @@ void main() {
         );
         expect(nextMemberOcc, DateTime(2026, 12, 10, 23, 45));
 
-        // 6. Target-zone offset landing in repeated NY hour preserves first 01:45 EDT (30m from 01:15 EDT)
+        // 6. Target-zone offset landing in repeated NY hour preserves distinct instants (01:45 EDT vs 01:45 EST)
+        final earlyShifted = TimezoneUtils.shiftTargetWallClock(
+          targetAlarmTime: '00:15',
+          targetAlarmDate: '2026-11-01',
+          timezoneId: 'America/New_York',
+          offsetDuration: 90,
+          isOffsetBefore: false,
+        );
+        final lateShifted = TimezoneUtils.shiftTargetWallClock(
+          targetAlarmTime: '02:15',
+          targetAlarmDate: '2026-11-01',
+          timezoneId: 'America/New_York',
+          offsetDuration: 30,
+          isOffsetBefore: true,
+        );
+        expect(earlyShifted.targetAlarmTime, '01:45');
+        expect(lateShifted.targetAlarmTime, '01:45');
+        expect(earlyShifted.targetAlarmDate, '2026-11-01');
+        expect(lateShifted.targetAlarmDate, '2026-11-01');
+        expect(
+          earlyShifted.shiftedInstant,
+          DateTime.utc(2026, 11, 1, 5, 45),
+        );
+        expect(
+          lateShifted.shiftedInstant,
+          DateTime.utc(2026, 11, 1, 6, 45),
+        );
+
         final nyFallBackOffset = _buildAlarm(
           id: 'ny-fallback-offset',
           hour: 1,
@@ -2831,12 +2858,13 @@ void main() {
           ..isSharedAlarmEnabled = true
           ..isTimezoneEnabled = true
           ..timezoneId = 'America/New_York'
-          ..targetAlarmTime = '01:45'
-          ..targetAlarmDate = '2026-11-01'
+          ..targetAlarmTime = earlyShifted.targetAlarmTime
+          ..targetAlarmDate = earlyShifted.targetAlarmDate
           ..mainTargetAlarmTime = '00:15'
           ..mainTargetAlarmDate = '2026-11-01'
           ..memberOffsetMinutes = 90
-          ..memberOffsetBefore = false;
+          ..memberOffsetBefore = false
+          ..targetShiftedInstant = earlyShifted.shiftedInstant;
         expect(
           Utils.getMinutesUntilNextOccurrence(
             nyFallBackOffset,
@@ -2844,6 +2872,51 @@ void main() {
             localTimezoneId: 'UTC',
           ),
           30,
+        );
+
+        final nySecondFallBackOffset = _buildAlarm(
+          id: 'ny-second-fallback-offset',
+          hour: 1,
+          minute: 45,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2026-11-01 ',
+          ringOn: true,
+        )
+          ..isSharedAlarmEnabled = true
+          ..isTimezoneEnabled = true
+          ..timezoneId = 'America/New_York'
+          ..targetAlarmTime = lateShifted.targetAlarmTime
+          ..targetAlarmDate = lateShifted.targetAlarmDate
+          ..targetShiftedInstant = lateShifted.shiftedInstant;
+        expect(
+          Utils.getMinutesUntilNextOccurrence(
+            nySecondFallBackOffset,
+            now: DateTime(2026, 11, 1, 5, 15),
+            localTimezoneId: 'UTC',
+          ),
+          90,
+        );
+
+        final nyRepeatingMember = _buildAlarm(
+          id: 'ny-repeating-fallback',
+          hour: 1,
+          minute: 45,
+          days: List<bool>.filled(7, true),
+        )
+          ..isSharedAlarmEnabled = true
+          ..isTimezoneEnabled = true
+          ..timezoneId = 'America/New_York'
+          ..targetAlarmTime = '01:45'
+          ..mainTargetAlarmTime = '02:15'
+          ..memberOffsetMinutes = 30
+          ..memberOffsetBefore = true;
+        expect(
+          Utils.getMinutesUntilNextOccurrence(
+            nyRepeatingMember,
+            now: DateTime(2026, 11, 1, 5, 15),
+            localTimezoneId: 'UTC',
+          ),
+          90,
         );
 
         // 7. Local and target-zone alarms rank by identical elapsed minutes across spring-forward gap

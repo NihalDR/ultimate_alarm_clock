@@ -6,8 +6,46 @@ import android.database.sqlite.SQLiteOpenHelper
 class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
 
     companion object {
-        private const val DATABASE_VERSION = 1
-        private const val DATABASE_NAME = "alarms.db"
+        const val DATABASE_VERSION = 7
+        const val DATABASE_NAME = "alarms.db"
+
+        fun upgradeAlarmsTable(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                addColumnIfMissing(db, "weatherConditionType INTEGER NOT NULL DEFAULT 2")
+            }
+            if (oldVersion < 3) {
+                addColumnIfMissing(db, "activityConditionType INTEGER NOT NULL DEFAULT 2")
+            }
+            if (oldVersion < 4) {
+                addColumnIfMissing(db, "isSunriseEnabled INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "sunriseDuration INTEGER NOT NULL DEFAULT 30")
+                addColumnIfMissing(db, "sunriseIntensity REAL NOT NULL DEFAULT 1.0")
+                addColumnIfMissing(db, "sunriseColorScheme INTEGER NOT NULL DEFAULT 0")
+            }
+            if (oldVersion < 5) {
+                addColumnIfMissing(db, "smartControlCombinationType INTEGER NOT NULL DEFAULT 0")
+            }
+            if (oldVersion < 6) {
+                addColumnIfMissing(db, "timezoneId TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "isTimezoneEnabled INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "targetTimezoneOffset INTEGER NOT NULL DEFAULT 0")
+            }
+            if (oldVersion < 7) {
+                addColumnIfMissing(db, "maxSnoozeCount INTEGER DEFAULT 3")
+                addColumnIfMissing(db, "targetAlarmTime TEXT")
+                addColumnIfMissing(db, "targetAlarmDate TEXT")
+            }
+        }
+
+        private fun addColumnIfMissing(db: SQLiteDatabase, definition: String) {
+            try {
+                db.execSQL("ALTER TABLE alarms ADD COLUMN $definition")
+            } catch (e: Exception) {
+                if (e.message?.contains("duplicate column name", ignoreCase = true) != true) {
+                    throw e
+                }
+            }
+        }
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -69,7 +107,13 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                 isSunriseEnabled INTEGER NOT NULL DEFAULT 0,
                 sunriseDuration INTEGER NOT NULL DEFAULT 30,
                 sunriseIntensity REAL NOT NULL DEFAULT 1.0,
-                sunriseColorScheme INTEGER NOT NULL DEFAULT 0
+                sunriseColorScheme INTEGER NOT NULL DEFAULT 0,
+                smartControlCombinationType INTEGER NOT NULL DEFAULT 0,
+                timezoneId TEXT NOT NULL DEFAULT '',
+                isTimezoneEnabled INTEGER NOT NULL DEFAULT 0,
+                targetTimezoneOffset INTEGER NOT NULL DEFAULT 0,
+                targetAlarmTime TEXT,
+                targetAlarmDate TEXT
             )
         """)
         
@@ -84,6 +128,6 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // No migrations needed - all columns already exist
+        upgradeAlarmsTable(db, oldVersion, newVersion)
     }
 }

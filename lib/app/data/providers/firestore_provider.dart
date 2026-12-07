@@ -394,6 +394,124 @@ class FirestoreDb {
     }
   }
 
+  static final Map<String, int> _sqliteMirrorGenerations = <String, int>{};
+
+  static int _bumpMirrorGeneration(String alarmKey) {
+    if (alarmKey.isEmpty) return 0;
+    final next = (_sqliteMirrorGenerations[alarmKey] ?? 0) + 1;
+    _sqliteMirrorGenerations[alarmKey] = next;
+    return next;
+  }
+
+  static Future<void> _writeSharedAlarmToSqlite(AlarmModel alarmRecord) async {
+    final sql = await FirestoreDb().getSQLiteDatabase();
+    final sqlmap = alarmRecord.toSQFliteMap();
+    try {
+      // Mirror to SQLite only after Firestore commits so failed edits never
+      // leave an enabled divergent schedule behind.
+      await sql!.update(
+        'alarms',
+        sqlmap,
+        where: 'alarmID = ?',
+        whereArgs: [alarmRecord.alarmID],
+      );
+    } catch (e) {
+      if (IsarDb.hasMissingOptionalAlarmColumnError(e)) {
+        await sql!.update(
+          'alarms',
+          IsarDb.stripOptionalSqliteAlarmColumns(sqlmap),
+          where: 'alarmID = ?',
+          whereArgs: [alarmRecord.alarmID],
+        );
+        debugPrint(
+          'Updated alarm without new columns (backward compatibility)',
+        );
+      } else {
+        rethrow;
+      }
+    }
+  }
+
+  /// Retries a failed post-commit SQLite mirror write only if no newer local
+  /// mirror write or remote schedule/state edit has superseded [alarmRecord].
+  static Future<({bool persisted, bool conflicted})> executeSharedMirrorRepair({
+    required int expectedGeneration,
+    required int Function() currentGeneration,
+    required Future<bool> Function() isRemoteMatching,
+    required Future<void> Function() writeSqlite,
+  }) async {
+    if (currentGeneration() != expectedGeneration) {
+      return (persisted: false, conflicted: true);
+    }
+    try {
+      final remoteMatches = await isRemoteMatching();
+      if (!remoteMatches) {
+        return (persisted: false, conflicted: true);
+      }
+      if (currentGeneration() != expectedGeneration) {
+        return (persisted: false, conflicted: true);
+      }
+      await writeSqlite();
+      return (persisted: true, conflicted: false);
+    } catch (e) {
+      debugPrint('Shared SQLite mirror repair failed: $e');
+      return (persisted: false, conflicted: false);
+    }
+  }
+
+  static Future<bool> _isRemoteSharedAlarmMatching(
+    AlarmModel alarmRecord,
+  ) async {
+    final docId = alarmRecord.firestoreId;
+    if (docId == null || docId.isEmpty) {
+      return true;
+    }
+    final snapshot =
+        await _firebaseFirestore.collection('sharedAlarms').doc(docId).get();
+    if (!snapshot.exists) {
+      return false;
+    }
+    final rawData = snapshot.data() as Map<String, dynamic>? ?? {};
+    final liveMap = <String, dynamic>{
+      ...rawData,
+      'firestoreId': docId,
+      'alarmID': rawData['alarmID'] ?? alarmRecord.alarmID,
+    };
+    final liveAlarm = AlarmModel.fromMap(liveMap);
+    return liveAlarm.isEnabled == alarmRecord.isEnabled &&
+        liveAlarm.label == alarmRecord.label &&
+        Utils.hasMatchingAlarmSchedule(liveAlarm, alarmRecord);
+  }
+
+  static void _scheduleSharedMirrorRepair(
+    AlarmModel alarmRecord, {
+    required int expectedGeneration,
+    int remainingAttempts = 2,
+  }) {
+    if (remainingAttempts <= 0) {
+      return;
+    }
+    Future.delayed(const Duration(seconds: 5), () async {
+      final outcome = await IsarDb.serializedAlarmWrite(
+        alarmRecord.alarmID,
+        () => executeSharedMirrorRepair(
+          expectedGeneration: expectedGeneration,
+          currentGeneration: () =>
+              _sqliteMirrorGenerations[alarmRecord.alarmID] ?? 0,
+          isRemoteMatching: () => _isRemoteSharedAlarmMatching(alarmRecord),
+          writeSqlite: () => _writeSharedAlarmToSqlite(alarmRecord),
+        ),
+      );
+      if (!outcome.persisted && !outcome.conflicted) {
+        _scheduleSharedMirrorRepair(
+          alarmRecord,
+          expectedGeneration: expectedGeneration,
+          remainingAttempts: remainingAttempts - 1,
+        );
+      }
+    });
+  }
+
   static Future<void> updateAlarm(String? userId, AlarmModel alarmRecord) async {
     await _firebaseFirestore.runTransaction((transaction) async {
       final docRef = _firebaseFirestore
@@ -407,36 +525,22 @@ class FirestoreDb {
       transaction.update(docRef, payload);
     });
 
-    await runPostCommitSqliteSync(() async {
-      await IsarDb.serializedAlarmWrite(alarmRecord.alarmID, () async {
-        final sql = await FirestoreDb().getSQLiteDatabase();
-        final sqlmap = alarmRecord.toSQFliteMap();
-        try {
-          // Mirror to SQLite only after Firestore commits so failed edits never
-          // leave an enabled divergent schedule behind.
-          await sql!.update(
-            'alarms',
-            sqlmap,
-            where: 'alarmID = ?',
-            whereArgs: [alarmRecord.alarmID],
-          );
-        } catch (e) {
-          if (IsarDb.hasMissingOptionalAlarmColumnError(e)) {
-            await sql!.update(
-              'alarms',
-              IsarDb.stripOptionalSqliteAlarmColumns(sqlmap),
-              where: 'alarmID = ?',
-              whereArgs: [alarmRecord.alarmID],
-            );
-            debugPrint(
-              'Updated alarm without new columns (backward compatibility)',
-            );
-          } else {
-            rethrow;
-          }
-        }
-      });
-    });
+    int expectedGeneration = 0;
+    final sqliteSynced = await IsarDb.serializedAlarmWrite(
+      alarmRecord.alarmID,
+      () async {
+        expectedGeneration = _bumpMirrorGeneration(alarmRecord.alarmID);
+        return runPostCommitSqliteSync(
+          () => _writeSharedAlarmToSqlite(alarmRecord),
+        );
+      },
+    );
+    if (!sqliteSynced) {
+      _scheduleSharedMirrorRepair(
+        alarmRecord,
+        expectedGeneration: expectedGeneration,
+      );
+    }
   }
 
   static ({String where, List<Object?> args}) _sharedAlarmSqlitePredicate(
@@ -497,6 +601,7 @@ class FirestoreDb {
     String? userId,
   }) async {
     return IsarDb.serializedAlarmWrite(alarmRecord.alarmID, () async {
+      _bumpMirrorGeneration(alarmRecord.alarmID);
       final predicate = _sharedAlarmSqlitePredicate(alarmRecord);
       if (predicate.where == '1 = 0') {
         return true;

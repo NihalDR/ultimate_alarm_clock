@@ -2411,15 +2411,53 @@ void main() {
         expect(restoredLate.selectedTime.hour, 6);
         expect(restoredLate.selectedTime.minute, 30);
 
-        // 3. Spring-forward gap wall clock preservation
-        final springTarget = TimezoneUtils.convertLocalDateTimeToTarget(
-          localDate: DateTime(2027, 3, 14),
-          localTime: const TimeOfDay(hour: 2, minute: 30),
-          localTimezoneId: 'UTC',
-          targetTimezoneId: 'UTC',
-        );
-        expect(springTarget.hour, 2);
-        expect(springTarget.minute, 30);
+        // 3. Spring-forward gap wall clock preservation under America/New_York
+        final previousLocal = tz.local;
+        tz.setLocalLocation(tz.getLocation('America/New_York'));
+        try {
+          final springTarget = TimezoneUtils.convertLocalDateTimeToTarget(
+            localDate: DateTime(2027, 3, 14),
+            localTime: const TimeOfDay(hour: 2, minute: 30),
+            localTimezoneId: 'America/New_York',
+            targetTimezoneId: 'UTC',
+          );
+          expect(springTarget.year, 2027);
+          expect(springTarget.month, 3);
+          expect(springTarget.day, 14);
+          expect(springTarget.hour, 7);
+          expect(springTarget.minute, 30);
+
+          final restoredGapTarget = TimezoneUtils.restoreEditorScheduleFromTarget(
+            storedTargetTime: const TimeOfDay(hour: 2, minute: 30),
+            storedTargetDate: DateTime(2027, 3, 14),
+            storedRingOn: true,
+            targetTimezoneId: 'UTC',
+            localTimezoneId: 'America/New_York',
+            now: DateTime(2027, 3, 13, 12, 0),
+          );
+          expect(restoredGapTarget.selectedDate, DateTime(2027, 3, 14));
+          expect(restoredGapTarget.selectedTime.hour, 2);
+          expect(restoredGapTarget.selectedTime.minute, 30);
+
+          final restoredGapLocal = TimezoneUtils.restoreEditorScheduleFromLocal(
+            storedAlarmDate: DateTime(2027, 3, 13),
+            storedAlarmTime: const TimeOfDay(hour: 21, minute: 30),
+            storedMainAlarmTime: const TimeOfDay(hour: 21, minute: 30),
+            isSharedAlarmEnabled: false,
+            offsetDuration: 0,
+            isOffsetBefore: true,
+            storedRingOn: true,
+            isTimezoneEnabled: true,
+            targetTimezoneId: 'UTC',
+            localTimezoneId: 'America/New_York',
+            now: DateTime(2027, 3, 13, 12, 0),
+          );
+          expect(restoredGapLocal.selectedDate, DateTime(2027, 3, 14));
+          expect(restoredGapLocal.selectedTime.hour, 2);
+          expect(restoredGapLocal.selectedTime.minute, 30);
+        } finally {
+          tz.setLocalLocation(previousLocal);
+        }
 
         // 4. Unified parseIsOffsetBefore handles bool and int consistently
         expect(TimezoneUtils.parseIsOffsetBefore(0), isFalse);
@@ -2546,6 +2584,66 @@ void main() {
           ),
           isFalse,
         );
+
+        // 5. executeSharedMirrorRepair retries SQLite safely and aborts on newer edits
+        var generation = 1;
+        final failedRepair = await FirestoreDb.executeSharedMirrorRepair(
+          expectedGeneration: 1,
+          currentGeneration: () => generation,
+          isRemoteMatching: () async => true,
+          writeSqlite: () async => throw StateError('sqlite locked'),
+        );
+        expect(failedRepair.persisted, isFalse);
+        expect(failedRepair.conflicted, isFalse);
+
+        final succeededRepair = await FirestoreDb.executeSharedMirrorRepair(
+          expectedGeneration: 1,
+          currentGeneration: () => generation,
+          isRemoteMatching: () async => true,
+          writeSqlite: () async {},
+        );
+        expect(succeededRepair.persisted, isTrue);
+        expect(succeededRepair.conflicted, isFalse);
+
+        generation = 2;
+        final localConflictRepair = await FirestoreDb.executeSharedMirrorRepair(
+          expectedGeneration: 1,
+          currentGeneration: () => generation,
+          isRemoteMatching: () async => true,
+          writeSqlite: () async {},
+        );
+        expect(localConflictRepair.persisted, isFalse);
+        expect(localConflictRepair.conflicted, isTrue);
+
+        final remoteConflictRepair = await FirestoreDb.executeSharedMirrorRepair(
+          expectedGeneration: 2,
+          currentGeneration: () => generation,
+          isRemoteMatching: () async => false,
+          writeSqlite: () async {},
+        );
+        expect(remoteConflictRepair.persisted, isFalse);
+        expect(remoteConflictRepair.conflicted, isTrue);
+
+        // 6. evaluateNativeIgnoredEvent retains failed lookups and blocks stale dismissals
+        final offlineDecision = HomeController.evaluateNativeIgnoredEvent(
+          target: null,
+          scheduledTriggerAtMs: thursdayMs,
+        );
+        expect(offlineDecision.shouldDismiss, isFalse);
+        expect(offlineDecision.shouldAcknowledge, isFalse);
+
+        final staleEventDecision = HomeController.evaluateNativeIgnoredEvent(
+          target: thursday0800,
+          scheduledTriggerAtMs: tuesdayMs,
+        );
+        expect(staleEventDecision.shouldDismiss, isFalse);
+        expect(staleEventDecision.shouldAcknowledge, isTrue);
+
+        final matchingEventDecision = HomeController.evaluateNativeIgnoredEvent(
+          target: thursday0800,
+          scheduledTriggerAtMs: thursdayMs,
+        );
+        expect(matchingEventDecision.shouldDismiss, isTrue);
       },
     );
   });

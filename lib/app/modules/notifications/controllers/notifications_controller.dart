@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:get/get.dart';
 import 'package:ultimate_alarm_clock/app/data/models/user_model.dart';
 import 'package:ultimate_alarm_clock/app/data/providers/secure_storage_provider.dart';
@@ -118,19 +116,14 @@ class NotificationsController extends GetxController {
       final homeController = Get.find<HomeController>();
       
       // Schedule the alarm via native code
-      await homeController.alarmChannel.invokeMethod('scheduleAlarm', {
-        'isSharedAlarm': true,
-        'isActivityEnabled': alarm.isActivityEnabled,
-        'isLocationEnabled': alarm.isLocationEnabled,
-        'locationConditionType': alarm.locationConditionType,
-        'isWeatherEnabled': alarm.isWeatherEnabled,
-        'weatherConditionType': alarm.weatherConditionType,
-        'intervalToAlarm': intervalToAlarm,
-        'location': alarm.location,
-        'weatherTypes': jsonEncode(alarm.weatherTypes),
-        'alarmID': alarm.firestoreId ?? '',
-        'smartControlCombinationType': alarm.smartControlCombinationType,
-      });
+      await homeController.alarmChannel.invokeMethod(
+        'scheduleAlarm',
+        HomeController.buildNativeScheduleArguments(
+          alarm,
+          intervalToAlarm,
+          isShared: true,
+        ),
+      );
       
       // Update the home controller's shared alarm cache
       await homeController.updateSharedAlarmCache(alarm, intervalToAlarm);

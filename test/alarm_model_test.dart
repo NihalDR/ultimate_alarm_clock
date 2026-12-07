@@ -131,16 +131,20 @@ void main() {
             : Directory.fromUri(
                 packageConfigFile.uri.resolve(rootUri.toString()),
               );
+        if (!Platform.isLinux && !Platform.isMacOS && !Platform.isWindows) {
+          markTestSkipped('Isar Core test requires Linux, macOS, or Windows');
+          return;
+        }
         final libPath = Platform.isLinux
             ? '${pkgDir.path}/linux/libisar.so'
             : Platform.isMacOS
                 ? '${pkgDir.path}/macos/libisar.dylib'
-                : Platform.isWindows
-                    ? '${pkgDir.path}/windows/isar.dll'
-                    : null;
-        if (libPath == null || !File(libPath).existsSync()) {
-          return;
-        }
+                : '${pkgDir.path}/windows/isar.dll';
+        expect(
+          File(libPath).existsSync(),
+          isTrue,
+          reason: 'Expected Isar native library at $libPath',
+        );
         await Isar.initializeIsarCore(libraries: {Abi.current(): libPath});
         await TimezoneUtils.init();
 

@@ -47,8 +47,26 @@ fun getLatestAlarm(db: SQLiteDatabase, wantNextAlarm: Boolean, profile: String,c
         var alarm = AlarmModel.fromCursor(cursor)
         var intervaltoAlarm = Long.MAX_VALUE
         var setAlarm: AlarmModel? = null
+        val nowMillis = System.currentTimeMillis()
         do {
             alarm = AlarmModel.fromCursor(cursor)
+            val targetZoneInterval = AlarmUtils.computeTargetZoneIntervalMillis(
+                days = alarm.days,
+                ringOn = alarm.ringOn,
+                isTimezoneEnabled = alarm.isTimezoneEnabled,
+                timezoneId = alarm.timezoneId,
+                targetAlarmTime = alarm.targetAlarmTime,
+                targetAlarmDate = alarm.targetAlarmDate,
+                nowMillis = nowMillis
+            )
+            if (targetZoneInterval != null) {
+                if (targetZoneInterval > 0L && targetZoneInterval < intervaltoAlarm) {
+                    intervaltoAlarm = targetZoneInterval
+                    setAlarm = alarm
+                    Log.d("LocalAlarm", "Found better target-zone alarm: ID=${alarm.alarmId}, tz=${alarm.timezoneId}, targetTime=${alarm.targetAlarmTime}, interval=$targetZoneInterval")
+                }
+                continue
+            }
             val dayfromToday = if (alarm.ringOn == 0) {
                 null
             } else {
@@ -351,12 +369,18 @@ fun checkActiveSharedAlarm(context: Context): Map<String, Any>? {
     val weatherConditionType = sharedPreferences.getInt("flutter.shared_alarm_weather_condition", 2)
     
 
-    val timeToAlarm = AlarmUtils.resolveSharedAlarmInterval(sharedPreferences, sharedAlarmTime)
-    
-    Log.d("SharedAlarm", "Time until shared alarm: $timeToAlarm ms")
-    
+    val schedule = AlarmUtils.resolveSharedAlarmSchedule(
+        context = context,
+        sharedPreferences = sharedPreferences,
+        sharedAlarmId = sharedAlarmId,
+        fallbackAlarmTime = sharedAlarmTime
+    )
+    val timeToAlarm = schedule.intervalToAlarm
 
-    if (timeToAlarm > 0L) {
+    Log.d("SharedAlarm", "Time until shared alarm: $timeToAlarm ms")
+
+
+    if (!schedule.shouldClearCache && timeToAlarm > 0L) {
         val alarmData = mapOf<String, Any>(
             "interval" to timeToAlarm,
             "isActivity" to isActivityEnabled,
@@ -456,7 +480,11 @@ data class AlarmModel(
     val location: String,
     val alarmDate: String,
     val alarmId: String,
-    val ringOn: Int
+    val ringOn: Int,
+    val isTimezoneEnabled: Int = 0,
+    val timezoneId: String = "",
+    val targetAlarmTime: String? = null,
+    val targetAlarmDate: String? = null
 ) {
     companion object {
         @SuppressLint("Range")
@@ -505,6 +533,14 @@ data class AlarmModel(
             val alarmDate = cursor.getString(cursor.getColumnIndex("alarmDate"))
             val alarmId = cursor.getString(cursor.getColumnIndex("alarmID"))
             val ringOn = cursor.getInt(cursor.getColumnIndex("ringOn"))
+            val isTzEnabledIndex = cursor.getColumnIndex("isTimezoneEnabled")
+            val isTimezoneEnabled = if (isTzEnabledIndex >= 0) cursor.getInt(isTzEnabledIndex) else 0
+            val tzIdIndex = cursor.getColumnIndex("timezoneId")
+            val timezoneId = if (tzIdIndex >= 0) cursor.getString(tzIdIndex) ?: "" else ""
+            val targetTimeIndex = cursor.getColumnIndex("targetAlarmTime")
+            val targetAlarmTime = if (targetTimeIndex >= 0) cursor.getString(targetTimeIndex) else null
+            val targetDateIndex = cursor.getColumnIndex("targetAlarmDate")
+            val targetAlarmDate = if (targetDateIndex >= 0) cursor.getString(targetDateIndex) else null
             return AlarmModel(
                 id,
                 minutesSinceMidnight,
@@ -522,7 +558,11 @@ data class AlarmModel(
                 location,
                 alarmDate,
                 alarmId,
-                ringOn
+                ringOn,
+                isTimezoneEnabled,
+                timezoneId,
+                targetAlarmTime,
+                targetAlarmDate
             )
         }
     }

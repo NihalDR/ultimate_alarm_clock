@@ -719,25 +719,70 @@ class HomeController extends GetxController {
   }
   
   
+  static Map<String, dynamic> buildSharedCacheArguments(
+    AlarmModel sharedAlarm,
+    int intervalToAlarm,
+  ) {
+    return {
+      'alarmTime': sharedAlarm.alarmTime,
+      'alarmID': sharedAlarm.firestoreId ?? '',
+      'intervalToAlarm': intervalToAlarm,
+      'isActivityEnabled': sharedAlarm.isActivityEnabled,
+      'isLocationEnabled': sharedAlarm.isLocationEnabled,
+      'location': sharedAlarm.location,
+      'locationConditionType': sharedAlarm.locationConditionType,
+      'isWeatherEnabled': sharedAlarm.isWeatherEnabled,
+      'weatherConditionType': sharedAlarm.weatherConditionType,
+      'weatherTypes': jsonEncode(sharedAlarm.weatherTypes),
+      'days': sharedAlarm.boolListToString(sharedAlarm.days),
+      'alarmDate': sharedAlarm.alarmDate,
+      'ringOn': sharedAlarm.ringOn,
+      'isTimezoneEnabled': sharedAlarm.isTimezoneEnabled,
+      'timezoneId': sharedAlarm.timezoneId,
+      'targetAlarmTime': sharedAlarm.targetAlarmTime ?? '',
+      'targetAlarmDate': sharedAlarm.targetAlarmDate ?? '',
+    };
+  }
+
+  static Map<String, dynamic> buildNativeScheduleArguments(
+    AlarmModel alarm,
+    int intervalToAlarm, {
+    required bool isShared,
+  }) {
+    final alarmId = isShared ? (alarm.firestoreId ?? '') : alarm.alarmID;
+    return {
+      'isSharedAlarm': isShared,
+      'isActivityEnabled': alarm.isActivityEnabled,
+      'isLocationEnabled': alarm.isLocationEnabled,
+      'locationConditionType': alarm.locationConditionType,
+      'isWeatherEnabled': alarm.isWeatherEnabled,
+      'weatherConditionType': alarm.weatherConditionType,
+      'intervalToAlarm': intervalToAlarm,
+      'location': alarm.location,
+      'weatherTypes': jsonEncode(alarm.weatherTypes),
+      'alarmID': alarmId,
+      'smartControlCombinationType': alarm.smartControlCombinationType,
+      if (isShared) ...{
+        'days': alarm.boolListToString(alarm.days),
+        'alarmDate': alarm.alarmDate,
+        'ringOn': alarm.ringOn,
+        'isTimezoneEnabled': alarm.isTimezoneEnabled,
+        'timezoneId': alarm.timezoneId,
+        'targetAlarmTime': alarm.targetAlarmTime ?? '',
+        'targetAlarmDate': alarm.targetAlarmDate ?? '',
+      },
+    };
+  }
+
   Future<void> updateSharedAlarmCache(AlarmModel sharedAlarm, int intervalToAlarm) async {
     try {
-  
-      await alarmChannel.invokeMethod('updateSharedAlarmCache', {
-        'alarmTime': sharedAlarm.alarmTime,
-        'alarmID': sharedAlarm.firestoreId ?? '',
-        'intervalToAlarm': intervalToAlarm,
-        'isActivityEnabled': sharedAlarm.isActivityEnabled,
-        'isLocationEnabled': sharedAlarm.isLocationEnabled,
-        'location': sharedAlarm.location,
-        'locationConditionType': sharedAlarm.locationConditionType,
-        'isWeatherEnabled': sharedAlarm.isWeatherEnabled,
-        'weatherConditionType': sharedAlarm.weatherConditionType,
-        'weatherTypes': jsonEncode(sharedAlarm.weatherTypes),
-      });
+      await alarmChannel.invokeMethod(
+        'updateSharedAlarmCache',
+        buildSharedCacheArguments(sharedAlarm, intervalToAlarm),
+      );
       debugPrint('✅ Updated native SharedPreferences cache for shared alarm');
     } catch (e) {
       debugPrint('❌ Error updating shared alarm cache: $e');
-  
     }
   }
   
@@ -754,10 +799,13 @@ class HomeController extends GetxController {
     }
   }
 
+  final Set<String> _inFlightNativeIgnoredKeys = <String>{};
+
   void _scheduleLocalDisableRetry(
     AlarmModel targetAlarm, {
     required bool repairSqliteOnly,
     int remainingAttempts = 2,
+    Future<void> Function()? onSettled,
   }) {
     if (remainingAttempts <= 0) {
       return;
@@ -768,6 +816,9 @@ class HomeController extends GetxController {
         repairSqliteOnly: repairSqliteOnly,
       );
       if (retryOutcome.persisted || retryOutcome.conflicted) {
+        if (onSettled != null) {
+          await onSettled();
+        }
         await refreshUpcomingAlarms();
         return;
       }
@@ -775,8 +826,50 @@ class HomeController extends GetxController {
         targetAlarm,
         repairSqliteOnly: retryOutcome.isarCommitted,
         remainingAttempts: remainingAttempts - 1,
+        onSettled: onSettled,
       );
     });
+  }
+
+  /// Validates a queued native background-ignore event against [target] and
+  /// returns whether to dismiss the occurrence and whether to acknowledge the
+  /// queued native event.
+  static ({bool shouldDismiss, bool shouldAcknowledge})
+      evaluateNativeIgnoredEvent({
+    required AlarmModel? target,
+    required int? scheduledTriggerAtMs,
+  }) {
+    if (target == null) {
+      return (shouldDismiss: false, shouldAcknowledge: false);
+    }
+    if (target.minutesSinceMidnight < 0 || !target.isEnabled) {
+      return (shouldDismiss: false, shouldAcknowledge: true);
+    }
+    if (scheduledTriggerAtMs != null &&
+        scheduledTriggerAtMs > 0 &&
+        !Utils.isScheduledTriggerValid(
+          target,
+          scheduledTriggerAtMs: scheduledTriggerAtMs,
+        )) {
+      return (shouldDismiss: false, shouldAcknowledge: true);
+    }
+    return (shouldDismiss: true, shouldAcknowledge: false);
+  }
+
+  Future<void> _acknowledgePendingIgnoredAlarm(
+    String alarmId,
+    bool isSharedAlarm,
+    int scheduledTriggerAtMs,
+  ) async {
+    try {
+      await alarmChannel.invokeMethod('acknowledgePendingIgnoredAlarm', {
+        'alarmID': alarmId,
+        'isSharedAlarm': isSharedAlarm,
+        'scheduledTriggerAtMs': scheduledTriggerAtMs,
+      });
+    } catch (e) {
+      debugPrint('Could not acknowledge pending ignored alarm $alarmId: $e');
+    }
   }
 
   /// Persists an ignored/cancelled non-repeating occurrence for [targetAlarm]
@@ -784,6 +877,7 @@ class HomeController extends GetxController {
   Future<String?> ignoreAlarmOccurrence(
     AlarmModel targetAlarm, {
     bool isShared = false,
+    Future<void> Function()? onRetrySettled,
   }) async {
     if (targetAlarm.minutesSinceMidnight < 0 || !targetAlarm.isEnabled) {
       return null;
@@ -804,6 +898,7 @@ class HomeController extends GetxController {
         _scheduleLocalDisableRetry(
           targetAlarm,
           repairSqliteOnly: outcome.isarCommitted,
+          onSettled: onRetrySettled,
         );
         return targetId.isNotEmpty ? targetId : null;
       }
@@ -850,44 +945,97 @@ class HomeController extends GetxController {
         await clearSharedAlarmCache(alarmId: targetAlarm.firestoreId);
       }
       if (retryOutcome.persisted || retryOutcome.conflicted) {
+        if (onRetrySettled != null) {
+          await onRetrySettled();
+        }
         await refreshUpcomingAlarms();
       }
     });
     return targetId.isNotEmpty ? targetId : null;
   }
 
-  /// Processes one native background ignore event if the alarm still exists.
-  Future<void> handleNativeIgnoredAlarm({
+  /// Processes one native background ignore event if it still matches the
+  /// intended occurrence, retaining queued events across transient failures.
+  Future<bool> handleNativeIgnoredAlarm({
     required String alarmId,
     required bool isSharedAlarm,
+    int? scheduledTriggerAtMs,
   }) async {
-    if (alarmId.isEmpty) return;
-    AlarmModel target;
-    if (isSharedAlarm) {
-      final currentUser =
-          userModel.value ?? await SecureStorageProvider().retrieveUserModel();
-      target = await FirestoreDb.getLatestAlarm(
-        currentUser,
-        genFakeAlarmModel(),
-        false,
-        triggeredAlarmId: alarmId,
-      );
-    } else {
-      target = await IsarDb.getLatestAlarm(
-        genFakeAlarmModel(),
-        false,
-        triggeredAlarmId: alarmId,
-      );
+    if (alarmId.isEmpty) return true;
+    final triggerMs = scheduledTriggerAtMs ?? -1;
+    final key = '$alarmId|$isSharedAlarm|$triggerMs';
+    if (_inFlightNativeIgnoredKeys.contains(key)) {
+      return false;
     }
-    if (target.minutesSinceMidnight >= 0 && target.isEnabled) {
-      await ignoreAlarmOccurrence(target, isShared: isSharedAlarm);
+    _inFlightNativeIgnoredKeys.add(key);
+    try {
+      AlarmModel? target;
+      try {
+        if (isSharedAlarm) {
+          final currentUser = userModel.value ??
+              await SecureStorageProvider().retrieveUserModel();
+          target = await FirestoreDb.getLatestAlarm(
+            currentUser,
+            genFakeAlarmModel(),
+            false,
+            triggeredAlarmId: alarmId,
+          );
+        } else {
+          target = await IsarDb.getLatestAlarm(
+            genFakeAlarmModel(),
+            false,
+            triggeredAlarmId: alarmId,
+          );
+        }
+      } catch (e) {
+        debugPrint(
+          'Retaining native ignored event for $alarmId due to lookup error: $e',
+        );
+        return false;
+      }
+
+      final decision = evaluateNativeIgnoredEvent(
+        target: target,
+        scheduledTriggerAtMs: scheduledTriggerAtMs,
+      );
+      if (!decision.shouldDismiss) {
+        if (decision.shouldAcknowledge) {
+          await _acknowledgePendingIgnoredAlarm(
+            alarmId,
+            isSharedAlarm,
+            triggerMs,
+          );
+        }
+        return decision.shouldAcknowledge;
+      }
+
+      final excludedId = await ignoreAlarmOccurrence(
+        target,
+        isShared: isSharedAlarm,
+        onRetrySettled: () => _acknowledgePendingIgnoredAlarm(
+          alarmId,
+          isSharedAlarm,
+          triggerMs,
+        ),
+      );
+      if (excludedId == null) {
+        await _acknowledgePendingIgnoredAlarm(
+          alarmId,
+          isSharedAlarm,
+          triggerMs,
+        );
+        return true;
+      }
+      return false;
+    } finally {
+      _inFlightNativeIgnoredKeys.remove(key);
     }
   }
 
   Future<void> processPendingIgnoredAlarms() async {
     try {
       final pending = await alarmChannel.invokeListMethod<dynamic>(
-        'drainPendingIgnoredAlarms',
+        'getPendingIgnoredAlarms',
       );
       if (pending == null || pending.isEmpty) {
         return;
@@ -897,14 +1045,17 @@ class HomeController extends GetxController {
         final item = Map<String, dynamic>.from(rawItem);
         final alarmId = item['alarmID']?.toString() ?? '';
         final isShared = item['isSharedAlarm'] == true;
+        final scheduledTriggerAtMs =
+            (item['scheduledTriggerAtMs'] as num?)?.toInt();
         if (alarmId.isEmpty) continue;
         await handleNativeIgnoredAlarm(
           alarmId: alarmId,
           isSharedAlarm: isShared,
+          scheduledTriggerAtMs: scheduledTriggerAtMs,
         );
       }
     } catch (e) {
-      debugPrint('Could not drain pending ignored alarms: $e');
+      debugPrint('Could not process pending ignored alarms: $e');
     }
   }
 
@@ -1217,19 +1368,14 @@ class HomeController extends GetxController {
       debugPrint('Scheduling ${isShared ? "shared" : "local"} alarm: ${alarm.alarmTime}, id: $alarmId');
       
       // Schedule the alarm via native code
-      await alarmChannel.invokeMethod('scheduleAlarm', {
-        'isSharedAlarm': isShared,
-        'isActivityEnabled': alarm.isActivityEnabled,
-        'isLocationEnabled': alarm.isLocationEnabled,
-        'locationConditionType': alarm.locationConditionType,
-        'isWeatherEnabled': alarm.isWeatherEnabled,
-        'weatherConditionType': alarm.weatherConditionType,
-        'intervalToAlarm': intervalToAlarm,
-        'location': alarm.location,
-        'weatherTypes': jsonEncode(alarm.weatherTypes),
-        'alarmID': alarmId,
-        'smartControlCombinationType': alarm.smartControlCombinationType,
-      });
+      await alarmChannel.invokeMethod(
+        'scheduleAlarm',
+        buildNativeScheduleArguments(
+          alarm,
+          intervalToAlarm,
+          isShared: isShared,
+        ),
+      );
       
       // Track each alarm type separately - never override the other type
       if (isShared) {

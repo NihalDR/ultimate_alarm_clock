@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -138,10 +136,13 @@ class SplashScreenController extends GetxController {
         final args = call.arguments as Map?;
         final alarmId = args?['alarmID']?.toString() ?? '';
         final isShared = args?['isSharedAlarm'] == true;
+        final scheduledTriggerAtMs =
+            (args?['scheduledTriggerAtMs'] as num?)?.toInt();
         if (alarmId.isNotEmpty) {
           await homeController.handleNativeIgnoredAlarm(
             alarmId: alarmId,
             isSharedAlarm: isShared,
+            scheduledTriggerAtMs: scheduledTriggerAtMs,
           );
           await homeController.refreshUpcomingAlarms();
         }
@@ -294,24 +295,16 @@ class SplashScreenController extends GetxController {
               );
               int intervaltoAlarm =
                   nextOccurrence.difference(nowDateTime).inMilliseconds;
-              final String nextAlarmId = latestAlarm.isSharedAlarmEnabled
-                  ? (latestAlarm.firestoreId ?? '')
-                  : latestAlarm.alarmID;
 
               try {
-                await alarmChannel.invokeMethod('scheduleAlarm', {
-                  'isSharedAlarm': latestAlarm.isSharedAlarmEnabled,
-                  'isActivityEnabled': latestAlarm.isActivityEnabled,
-                  'isLocationEnabled': latestAlarm.isLocationEnabled,
-                  'locationConditionType': latestAlarm.locationConditionType,
-                  'isWeatherEnabled': latestAlarm.isWeatherEnabled,
-                  'weatherConditionType': latestAlarm.weatherConditionType,
-                  'intervalToAlarm': intervaltoAlarm,
-                  'location': latestAlarm.location,
-                  'weatherTypes': jsonEncode(latestAlarm.weatherTypes),
-                  'alarmID': nextAlarmId,
-                  'smartControlCombinationType': latestAlarm.smartControlCombinationType,
-                });
+                await alarmChannel.invokeMethod(
+                  'scheduleAlarm',
+                  HomeController.buildNativeScheduleArguments(
+                    latestAlarm,
+                    intervaltoAlarm,
+                    isShared: latestAlarm.isSharedAlarmEnabled,
+                  ),
+                );
 
 
                 print("Scheduled...");

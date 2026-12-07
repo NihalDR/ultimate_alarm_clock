@@ -298,6 +298,27 @@ class MainActivity : FlutterActivity() {
                     val alarmTime = timeFormat.format(calendar.time)
                     editor.putString("flutter.shared_alarm_time", alarmTime)
                     editor.putLong(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS, triggerAtMillis)
+                    call.argument<String>("days")?.let {
+                        editor.putString(AlarmUtils.PREF_SHARED_ALARM_DAYS, it)
+                    }
+                    call.argument<String>("alarmDate")?.let {
+                        editor.putString(AlarmUtils.PREF_SHARED_ALARM_DATE, it)
+                    }
+                    call.argument<Boolean>("ringOn")?.let {
+                        editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_RING_ON, it)
+                    }
+                    call.argument<Boolean>("isTimezoneEnabled")?.let {
+                        editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_IS_TZ_ENABLED, it)
+                    }
+                    call.argument<String>("timezoneId")?.let {
+                        editor.putString(AlarmUtils.PREF_SHARED_ALARM_TZ_ID, it)
+                    }
+                    call.argument<String>("targetAlarmTime")?.let {
+                        editor.putString(AlarmUtils.PREF_SHARED_ALARM_TARGET_TIME, it)
+                    }
+                    call.argument<String>("targetAlarmDate")?.let {
+                        editor.putString(AlarmUtils.PREF_SHARED_ALARM_TARGET_DATE, it)
+                    }
                     
                     // Store alarm configuration
                     editor.putInt("flutter.shared_alarm_activity", if (isActivityEnabled) 1 else 0)
@@ -425,6 +446,27 @@ class MainActivity : FlutterActivity() {
                 } else {
                     editor.remove(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS)
                 }
+                call.argument<String>("days")?.let {
+                    editor.putString(AlarmUtils.PREF_SHARED_ALARM_DAYS, it)
+                }
+                call.argument<String>("alarmDate")?.let {
+                    editor.putString(AlarmUtils.PREF_SHARED_ALARM_DATE, it)
+                }
+                call.argument<Boolean>("ringOn")?.let {
+                    editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_RING_ON, it)
+                }
+                call.argument<Boolean>("isTimezoneEnabled")?.let {
+                    editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_IS_TZ_ENABLED, it)
+                }
+                call.argument<String>("timezoneId")?.let {
+                    editor.putString(AlarmUtils.PREF_SHARED_ALARM_TZ_ID, it)
+                }
+                call.argument<String>("targetAlarmTime")?.let {
+                    editor.putString(AlarmUtils.PREF_SHARED_ALARM_TARGET_TIME, it)
+                }
+                call.argument<String>("targetAlarmDate")?.let {
+                    editor.putString(AlarmUtils.PREF_SHARED_ALARM_TARGET_DATE, it)
+                }
                 editor.putInt("flutter.shared_alarm_activity", if (isActivityEnabled) 1 else 0)
                 editor.putInt("flutter.shared_alarm_location", if (isLocationEnabled) 1 else 0)
                 editor.putString("flutter.shared_alarm_location_data", location)
@@ -441,8 +483,20 @@ class MainActivity : FlutterActivity() {
                 val cleared = AlarmUtils.clearSharedAlarmCacheKeys(this, expectedAlarmId)
                 Log.d("MainActivity", "Cleared shared alarm cache ($cleared) for alarmID=$expectedAlarmId")
                 result.success(cleared)
-            } else if (call.method == "drainPendingIgnoredAlarms") {
-                result.success(AlarmUtils.drainPendingIgnoredAlarms(this))
+            } else if (call.method == "drainPendingIgnoredAlarms" ||
+                call.method == "getPendingIgnoredAlarms") {
+                result.success(AlarmUtils.getPendingIgnoredAlarms(this))
+            } else if (call.method == "acknowledgePendingIgnoredAlarm") {
+                val alarmID = call.argument<String>("alarmID") ?: ""
+                val isShared = call.argument<Boolean>("isSharedAlarm") ?: false
+                val triggerAtMs = call.argument<Number>("scheduledTriggerAtMs")?.toLong() ?: -1L
+                val acked = AlarmUtils.acknowledgePendingIgnoredAlarm(
+                    context = this,
+                    alarmID = alarmID,
+                    isSharedAlarm = isShared,
+                    scheduledTriggerAtMs = triggerAtMs
+                )
+                result.success(acked)
             } else if (call.method == "showAlarmUpdateNotification") {
                 // Show notification for alarm updates
                 val title = call.argument<String>("title") ?: "Alarm Updated"

@@ -105,14 +105,20 @@ class BootReceiver : BroadcastReceiver() {
             
             Log.d("BootReceiver", "🔍 Found shared alarm to reschedule: ID=$sharedAlarmId, time=$sharedAlarmTime")
             
-            val intervalToAlarm = AlarmUtils.resolveSharedAlarmInterval(sharedPreferences, sharedAlarmTime)
-            
-            if (intervalToAlarm <= 0) {
-                Log.d("BootReceiver", "⏰ Shared alarm time is in the past, clearing cache")
+            val schedule = AlarmUtils.resolveSharedAlarmSchedule(
+                context = context,
+                sharedPreferences = sharedPreferences,
+                sharedAlarmId = sharedAlarmId,
+                fallbackAlarmTime = sharedAlarmTime
+            )
+            val intervalToAlarm = schedule.intervalToAlarm
+
+            if (schedule.shouldClearCache || intervalToAlarm <= 0L) {
+                Log.d("BootReceiver", "⏰ Shared alarm has no valid future/grace occurrence, clearing cache")
                 clearSharedAlarmData(context)
                 return
             }
-            
+
             val isActivityEnabled = sharedPreferences.getInt("flutter.shared_alarm_activity", 0)
             val isLocationEnabled = sharedPreferences.getInt("flutter.shared_alarm_location", 0)
             val location = sharedPreferences.getString("flutter.shared_alarm_location_data", "0.0,0.0") ?: "0.0,0.0"
@@ -120,9 +126,9 @@ class BootReceiver : BroadcastReceiver() {
             val isWeatherEnabled = sharedPreferences.getInt("flutter.shared_alarm_weather", 0)
             val weatherTypes = sharedPreferences.getString("flutter.shared_alarm_weather_types", "[]") ?: "[]"
             val weatherConditionType = sharedPreferences.getInt("flutter.shared_alarm_weather_condition", 2)
-            
+
             Log.d("BootReceiver", "🔧 Rescheduling shared alarm with config - activity: $isActivityEnabled, location: $isLocationEnabled, weather: $isWeatherEnabled")
-            
+
             AlarmUtils.scheduleAlarm(
                 context,
                 intervalToAlarm,
@@ -134,7 +140,8 @@ class BootReceiver : BroadcastReceiver() {
                 weatherTypes,
                 weatherConditionType,
                 true,
-                sharedAlarmId
+                sharedAlarmId,
+                scheduledTriggerAtMsOverride = schedule.scheduledTriggerAtMs
             )
             
             Log.d("BootReceiver", "✅ Successfully rescheduled shared alarm: $sharedAlarmTime")

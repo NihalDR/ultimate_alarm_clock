@@ -449,6 +449,7 @@ class IsarDb {
     AlarmModel alarmRecord,
     bool wantNextAlarm, {
     String? triggeredAlarmId,
+    String? excludedAlarmId,
     DateTime? now,
   }) async {
     final isarProvider = IsarDb();
@@ -465,9 +466,14 @@ class IsarDb {
           .findFirst();
       if (triggeredAlarm != null &&
           triggeredAlarm.isEnabled &&
-          !triggeredAlarm.isSharedAlarmEnabled) {
+          !triggeredAlarm.isSharedAlarmEnabled &&
+          triggeredAlarm.alarmID != excludedAlarmId) {
         return triggeredAlarm;
       }
+      alarmRecord
+        ..minutesSinceMidnight = -1
+        ..isEnabled = false;
+      return alarmRecord;
     }
 
     List<AlarmModel> alarms = await db.alarmModels
@@ -485,6 +491,7 @@ class IsarDb {
       alarmRecord,
       wantNextAlarm: wantNextAlarm,
       triggeredAlarmId: triggeredAlarmId,
+      excludedAlarmId: excludedAlarmId,
       now: currentTime,
     );
   }

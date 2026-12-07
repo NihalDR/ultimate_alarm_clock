@@ -48,9 +48,19 @@ fun getLatestAlarm(db: SQLiteDatabase, wantNextAlarm: Boolean, profile: String,c
         var setAlarm: AlarmModel? = null
         do {
             alarm = AlarmModel.fromCursor(cursor)
-            if (alarm.ringOn == 0) {
+            val dayfromToday = if (alarm.ringOn == 0) {
+                null
+            } else {
+                getDaysFromCurrentDate(alarm.alarmDate)
+            }
+            val useRepeatingSchedule = alarm.ringOn == 0 || (
+                alarm.days != "0000000" &&
+                    dayfromToday != null &&
+                    (dayfromToday < 0L || (dayfromToday == 0L && getTimeDifferenceInMillis(alarm.alarmTime) <= -1L))
+                )
+            if (useRepeatingSchedule) {
                 
-                var dayfromToday = 0
+                var nextDays = 0
                 var timeDif = getTimeDifferenceInMillis(alarm.alarmTime)
                 Log.d("LocalAlarm", "Checking alarm (ID=${alarm.alarmId}): time=${alarm.alarmTime}, days=${alarm.days}, timeDiff=$timeDif")
 
@@ -61,10 +71,10 @@ fun getLatestAlarm(db: SQLiteDatabase, wantNextAlarm: Boolean, profile: String,c
                         Log.d("LocalAlarm", "Found better alarm for today: ID=${alarm.alarmId}, time=${alarm.alarmTime}")
                     }
                 } else {
-                    dayfromToday = getDaysUntilNextAlarm(alarm.days, currentDay)
-                    Log.d("LocalAlarm", "Days until next occurrence: $dayfromToday")
+                    nextDays = getDaysUntilNextAlarm(alarm.days, currentDay)
+                    Log.d("LocalAlarm", "Days until next occurrence: $nextDays")
                     
-                    if (dayfromToday == 0) {
+                    if (nextDays == 0) {
                         if (alarm.days == "0000000") {
                             var timeDif =
                                 getTimeDifferenceFromMidnight(alarm.alarmTime) + getMillisecondsUntilMidnight()
@@ -82,7 +92,7 @@ fun getLatestAlarm(db: SQLiteDatabase, wantNextAlarm: Boolean, profile: String,c
                                 Log.d("LocalAlarm", "Found better weekly alarm: ID=${alarm.alarmId}, time=${alarm.alarmTime}")
                             }
                         }
-                    } else if (dayfromToday == 1) {
+                    } else if (nextDays == 1) {
                         var timeDif =
                             getTimeDifferenceFromMidnight(alarm.alarmTime) + getMillisecondsUntilMidnight()
                         Log.d("LocalAlarm", "Next day alarm time diff: $timeDif")
@@ -94,43 +104,40 @@ fun getLatestAlarm(db: SQLiteDatabase, wantNextAlarm: Boolean, profile: String,c
                         }
                     } else {
                         var timeDif =
-                            getTimeDifferenceFromMidnight(alarm.alarmTime) + getMillisecondsUntilMidnight() + 86400000 * (dayfromToday - 1)
+                            getTimeDifferenceFromMidnight(alarm.alarmTime) + getMillisecondsUntilMidnight() + 86400000 * (nextDays - 1)
                         if (timeDif < intervaltoAlarm && timeDif > -1L) {
                             intervaltoAlarm = timeDif
                             setAlarm = alarm
-                            Log.d("LocalAlarm", "Found better future day alarm: ID=${alarm.alarmId}, time=${alarm.alarmTime}, daysAway=$dayfromToday")
+                            Log.d("LocalAlarm", "Found better future day alarm: ID=${alarm.alarmId}, time=${alarm.alarmTime}, daysAway=$nextDays")
                         }
                     }
                 }
             } else {
+                val targetDaysAway = dayfromToday!!
+                Log.d("LocalAlarm", "Checking ringOn alarm (ID=${alarm.alarmId}): time=${alarm.alarmTime}, date=${alarm.alarmDate}, daysFromToday=$targetDaysAway")
                 
-                val dayfromToday = getDaysFromCurrentDate(alarm.alarmDate)
-                Log.d("LocalAlarm", "Checking ringOn alarm (ID=${alarm.alarmId}): time=${alarm.alarmTime}, date=${alarm.alarmDate}, daysFromToday=$dayfromToday")
-                
-                if (dayfromToday == 0L) {
+                if (targetDaysAway == 0L) {
                     var timeDif = getTimeDifferenceInMillis(alarm.alarmTime)
-                    if (alarm.days[currentDay] == '1' && timeDif > -1L) {
-                        if (timeDif < intervaltoAlarm) {
-                            intervaltoAlarm = timeDif
-                            setAlarm = alarm
-                            Log.d("LocalAlarm", "Found better ringOn alarm for today: ID=${alarm.alarmId}, time=${alarm.alarmTime}")
-                        }
+                    if (timeDif > -1L && timeDif < intervaltoAlarm) {
+                        intervaltoAlarm = timeDif
+                        setAlarm = alarm
+                        Log.d("LocalAlarm", "Found better ringOn alarm for today: ID=${alarm.alarmId}, time=${alarm.alarmTime}")
                     }
-                } else if (dayfromToday == 1L) {
+                } else if (targetDaysAway == 1L) {
                     var timeDif =
                         getTimeDifferenceFromMidnight(alarm.alarmTime) + getMillisecondsUntilMidnight()
-                    if (timeDif < intervaltoAlarm) {
+                    if (timeDif < intervaltoAlarm && timeDif > -1L) {
                         intervaltoAlarm = timeDif
                         setAlarm = alarm
                         Log.d("LocalAlarm", "Found better ringOn alarm for tomorrow: ID=${alarm.alarmId}, time=${alarm.alarmTime}")
                     }
-                } else {
+                } else if (targetDaysAway > 1L) {
                     var timeDif =
-                        getTimeDifferenceFromMidnight(alarm.alarmTime) + getMillisecondsUntilMidnight() + 86400000 * (dayfromToday - 1)
+                        getTimeDifferenceFromMidnight(alarm.alarmTime) + getMillisecondsUntilMidnight() + 86400000 * (targetDaysAway - 1)
                     if (timeDif < intervaltoAlarm && timeDif > -1L) {
                         intervaltoAlarm = timeDif
                         setAlarm = alarm
-                        Log.d("LocalAlarm", "Found better ringOn alarm for future date: ID=${alarm.alarmId}, time=${alarm.alarmTime}, daysAway=$dayfromToday")
+                        Log.d("LocalAlarm", "Found better ringOn alarm for future date: ID=${alarm.alarmId}, time=${alarm.alarmTime}, daysAway=$targetDaysAway")
                     }
                 }
             }

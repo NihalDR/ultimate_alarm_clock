@@ -996,6 +996,8 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                               } else {
                                 controller.userOffsetDetails.value = {};
                               }
+                              final schedule =
+                                  controller.resolveEffectiveSchedule();
                               AlarmModel alarmRecord = AlarmModel(
                                 deleteAfterGoesOff:
                                     controller.deleteAfterGoesOff.value,
@@ -1020,25 +1022,19 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                     controller.activityInterval.value * 60000,
                                 days: controller.repeatDays.toList(),
                                 alarmTime: Utils.timeOfDayToString(
-                                  TimeOfDay.fromDateTime(
-                                    controller.selectedTime.value,
-                                  ),
+                                  TimeOfDay.fromDateTime(schedule.dateTime),
                                 ),
                                 mainAlarmTime: Utils.timeOfDayToString(
                                   TimeOfDay.fromDateTime(
                                     controller.selectedTime.value,
                                   ),
                                 ),
-                                intervalToAlarm: Utils.getMillisecondsToAlarm(
-                                  DateTime.now(),
-                                  controller.selectedTime.value,
-                                ),
+                                intervalToAlarm:
+                                    controller.getTimezoneAwareIntervalToAlarm(),
                                 isActivityEnabled:
                                     controller.isActivityenabled.value,
                                 minutesSinceMidnight: Utils.timeOfDayToInt(
-                                  TimeOfDay.fromDateTime(
-                                    controller.selectedTime.value,
-                                  ),
+                                  TimeOfDay.fromDateTime(schedule.dateTime),
                                 ),
                                 isLocationEnabled:
                                     controller.isLocationEnabled.value,
@@ -1076,7 +1072,7 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                     controller.customRingtoneName.value,
                                 activityMonitor:
                                     controller.isActivityMonitorenabled.value,
-                                alarmDate: controller.selectedDate.value
+                                alarmDate: schedule.date
                                     .toString()
                                     .substring(0, 11),
                                 profile: controller
@@ -1086,11 +1082,16 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                 guardian: controller
                                     .contactTextEditingController.text,
                                 isCall: controller.isCall.value,
-                                ringOn: controller.isFutureDate.value,
+                                ringOn: schedule.ringOn,
                                 isSunriseEnabled: controller.isSunriseEnabled.value,
                                 sunriseDuration: controller.sunriseDuration.value,
                                 sunriseIntensity: controller.sunriseIntensity.value,
                                 sunriseColorScheme: controller.sunriseColorScheme.value,
+                                timezoneId: controller.selectedTimezoneId.value,
+                                isTimezoneEnabled: controller.isTimezoneEnabled.value,
+                                targetTimezoneOffset: controller.targetTimezoneOffset.value,
+                                smartControlCombinationType:
+                                    controller.smartControlCombinationType.value,
                               );
 
                               // Adding offset details to the database if

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ultimate_alarm_clock/app/data/models/alarm_model.dart';
+import 'package:ultimate_alarm_clock/app/utils/timezone_utils.dart';
 import 'package:ultimate_alarm_clock/app/utils/utils.dart';
 
 AlarmModel _buildAlarm({
@@ -839,6 +840,13 @@ void main() {
         minute: 59,
         days: [true, false, false, false, false, false, false],
       );
+      final tue0000Shared = _buildAlarm(
+        id: '',
+        firestoreId: 'shared-tue-0000',
+        hour: 0,
+        minute: 0,
+        days: [false, true, false, false, false, false, false],
+      );
       final tue0030Shared = _buildAlarm(
         id: '',
         firestoreId: 'shared-tue-0030',
@@ -856,7 +864,7 @@ void main() {
 
       expect(
         Utils.selectLatestAlarm(
-          [mon2359Shared, tue0030Shared],
+          [mon2359Shared, tue0000Shared, tue0030Shared],
           fallback,
           wantNextAlarm: false,
           triggeredAlarmId: 'shared-mon-2359',
@@ -866,14 +874,155 @@ void main() {
       );
       expect(
         Utils.selectLatestAlarm(
-          [mon2359Shared, tue0030Shared],
+          [mon2359Shared, tue0000Shared, tue0030Shared],
           fallback,
           wantNextAlarm: false,
           now: tuesday0001,
         ).firestoreId,
-        'shared-mon-2359',
+        'shared-tue-0000',
       );
     });
+
+    test(
+      'returns disabled sentinel when triggeredAlarmId is disabled or missing',
+      () {
+        final disabledTriggered = _buildAlarm(
+          id: 'triggered-disabled',
+          hour: 10,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+          isEnabled: false,
+        );
+        final otherEnabled = _buildAlarm(
+          id: 'other-enabled',
+          hour: 10,
+          minute: 5,
+          days: [true, false, false, false, false, false, false],
+        );
+        final fallback = _buildAlarm(
+          id: 'fallback',
+          hour: 8,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+        );
+
+        final disabledResult = Utils.selectLatestAlarm(
+          [disabledTriggered, otherEnabled],
+          fallback,
+          wantNextAlarm: false,
+          triggeredAlarmId: 'triggered-disabled',
+          now: monday1000,
+        );
+        expect(disabledResult.minutesSinceMidnight, -1);
+        expect(disabledResult.isEnabled, isFalse);
+
+        final missingResult = Utils.selectLatestAlarm(
+          [otherEnabled],
+          _buildAlarm(
+            id: 'fallback-2',
+            hour: 8,
+            minute: 0,
+            days: List<bool>.filled(7, false),
+          ),
+          wantNextAlarm: false,
+          triggeredAlarmId: 'missing-id',
+          now: monday1000,
+        );
+        expect(missingResult.minutesSinceMidnight, -1);
+        expect(missingResult.isEnabled, isFalse);
+      },
+    );
+
+    test(
+      'excludes failed disabled alarm from next-alarm scheduling lookup',
+      () {
+        final failedToDisable = _buildAlarm(
+          id: 'local-1005',
+          firestoreId: 'shared-1005',
+          hour: 10,
+          minute: 5,
+          days: List<bool>.filled(7, false),
+        );
+        final nextUpcoming = _buildAlarm(
+          id: 'local-1100',
+          hour: 11,
+          minute: 0,
+          days: [true, false, false, false, false, false, false],
+        );
+
+        final selected = Utils.selectLatestAlarm(
+          [failedToDisable, nextUpcoming],
+          _buildAlarm(
+            id: 'fallback',
+            hour: 0,
+            minute: 0,
+            days: List<bool>.filled(7, false),
+          ),
+          wantNextAlarm: true,
+          excludedAlarmId: 'shared-1005',
+          now: monday1000,
+        );
+        expect(selected.alarmID, 'local-1100');
+
+        final onlyExcluded = Utils.selectLatestAlarm(
+          [failedToDisable],
+          _buildAlarm(
+            id: 'fallback-empty',
+            hour: 8,
+            minute: 0,
+            days: List<bool>.filled(7, false),
+          ),
+          wantNextAlarm: true,
+          excludedAlarmId: 'local-1005',
+          now: monday1000,
+        );
+        expect(onlyExcluded.minutesSinceMidnight, -1);
+        expect(onlyExcluded.isEnabled, isFalse);
+      },
+    );
+
+    test(
+      'enforces exact 60-minute lookback boundary across midnight',
+      () {
+        final mon2355 = _buildAlarm(
+          id: 'mon-2355',
+          hour: 23,
+          minute: 55,
+          days: [true, false, false, false, false, false, false],
+        );
+        final tue0200 = _buildAlarm(
+          id: 'tue-0200',
+          hour: 2,
+          minute: 0,
+          days: [false, true, false, false, false, false, false],
+        );
+        final fallback = _buildAlarm(
+          id: 'fallback',
+          hour: 0,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+        );
+
+        expect(
+          Utils.selectLatestAlarm(
+            [mon2355, tue0200],
+            fallback,
+            wantNextAlarm: false,
+            now: DateTime(2026, 12, 8, 0, 55),
+          ).alarmID,
+          'mon-2355',
+        );
+        expect(
+          Utils.selectLatestAlarm(
+            [mon2355, tue0200],
+            fallback,
+            wantNextAlarm: false,
+            now: DateTime(2026, 12, 8, 0, 56),
+          ).alarmID,
+          'tue-0200',
+        );
+      },
+    );
 
     test('marks fallback minutesSinceMidnight as -1 when list is empty', () {
       final fallback = _buildAlarm(
@@ -1023,5 +1172,68 @@ void main() {
         ],
       );
     });
+  });
+
+  group('Timezone schedule resolution', () {
+    setUpAll(() async {
+      await TimezoneUtils.init();
+    });
+
+    test(
+      'advances alarmDate and enables ringOn when timezone conversion crosses forward midnight',
+      () {
+        final schedule = TimezoneUtils.resolveEffectiveSchedule(
+          selectedTime: DateTime(2026, 6, 8, 22, 0),
+          selectedDate: DateTime(2026, 6, 8),
+          isFutureDate: false,
+          isTimezoneEnabled: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'Asia/Kolkata',
+          now: DateTime(2026, 6, 8, 21, 0),
+        );
+
+        expect(schedule.dateTime, DateTime(2026, 6, 9, 3, 30));
+        expect(schedule.date, DateTime(2026, 6, 9));
+        expect(schedule.ringOn, isTrue);
+      },
+    );
+
+    test(
+      'clears stale ringOn and rolls alarmDate back when timezone conversion crosses backward midnight',
+      () {
+        final schedule = TimezoneUtils.resolveEffectiveSchedule(
+          selectedTime: DateTime(2026, 6, 9, 2, 30),
+          selectedDate: DateTime(2026, 6, 9),
+          isFutureDate: true,
+          isTimezoneEnabled: true,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'America/New_York',
+          now: DateTime(2026, 6, 8, 21, 0),
+        );
+
+        expect(schedule.dateTime, DateTime(2026, 6, 8, 22, 30));
+        expect(schedule.date, DateTime(2026, 6, 8));
+        expect(schedule.ringOn, isFalse);
+      },
+    );
+
+    test(
+      'preserves date, time, and future flag when timezone conversion stays off',
+      () {
+        final schedule = TimezoneUtils.resolveEffectiveSchedule(
+          selectedTime: DateTime(2026, 6, 8, 22, 0),
+          selectedDate: DateTime(2026, 6, 10),
+          isFutureDate: true,
+          isTimezoneEnabled: false,
+          targetTimezoneId: 'UTC',
+          localTimezoneId: 'Asia/Kolkata',
+          now: DateTime(2026, 6, 8, 21, 0),
+        );
+
+        expect(schedule.dateTime, DateTime(2026, 6, 8, 22, 0));
+        expect(schedule.date, DateTime(2026, 6, 10));
+        expect(schedule.ringOn, isTrue);
+      },
+    );
   });
 }

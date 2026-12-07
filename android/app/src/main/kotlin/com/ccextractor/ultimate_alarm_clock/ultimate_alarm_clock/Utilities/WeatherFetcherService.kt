@@ -31,14 +31,16 @@ class WeatherFetcherService() : Service() {
 
     private val CHANNEL_ID = "weather_fetcher_channel"
     private val notificationId = 4
-    private var OPEN_METEO_URL=""
-    var shouldRing = true
+    private data class WeatherAlarmRequest(
+        val alarmID: String,
+        val weatherTypes: String,
+        val weatherTypesString: String,
+        val weatherConditionType: Int,
+        val isSharedAlarm: Boolean
+    )
+
     private lateinit var sharedPreferences: SharedPreferences
     private lateinit var displayManager: DisplayManager
-    private var weatherTypes= ""
-    private var weatherConditionType = 0
-    private var alarmID = ""
-    private var isSharedAlarm = false
     
     // Retry configuration
     private val MAX_RETRIES = 3
@@ -53,6 +55,15 @@ class WeatherFetcherService() : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val rawWeatherTypes = intent?.getStringExtra("weatherTypes") ?: ""
+        val alarmRequest = WeatherAlarmRequest(
+            alarmID = intent?.getStringExtra("alarmID") ?: "",
+            weatherTypes = rawWeatherTypes,
+            weatherTypesString = getWeatherConditions(rawWeatherTypes),
+            weatherConditionType = intent?.getIntExtra("weatherConditionType", 2) ?: 2,
+            isSharedAlarm = intent?.getBooleanExtra("isSharedAlarm", false) ?: false
+        )
+
         // CRITICAL: Start foreground service IMMEDIATELY to prevent timeout on strict devices
         try {
             startForeground(notificationId, getNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
@@ -60,35 +71,27 @@ class WeatherFetcherService() : Service() {
         } catch (e: Exception) {
             Log.e("WeatherFetcherService", "❌ Failed to start foreground service: ${e.message}")
             // If we can't start foreground service, ring alarm immediately and stop
-            ringAlarm("Failed to start weather service: ${e.message}")
+            ringAlarm(alarmRequest, startId, "Failed to start weather service: ${e.message}")
             return START_NOT_STICKY
         }
         
         if (intent != null) {
-            alarmID = intent.getStringExtra("alarmID") ?: ""
-            weatherTypes = intent.getStringExtra("weatherTypes") ?: ""
-            weatherConditionType = intent.getIntExtra("weatherConditionType", 2)
-            isSharedAlarm = intent.getBooleanExtra("isSharedAlarm", false)
-            
             Log.d("WeatherFetcherService", "onStartCommand called")
-            Log.d("WeatherFetcherService", "Processing alarm - ID: $alarmID, isShared: $isSharedAlarm")
-            Log.d("WeatherFetcherService", "Weather types JSON: $weatherTypes, condition type: $weatherConditionType")
-            
-            // Convert weather types from JSON array to comma-separated string
-            val weatherTypesString = getWeatherConditions(weatherTypes)
-            Log.d("WeatherFetcherService", "Converted weather types: $weatherTypesString")
+            Log.d("WeatherFetcherService", "Processing alarm - ID: ${alarmRequest.alarmID}, isShared: ${alarmRequest.isSharedAlarm}")
+            Log.d("WeatherFetcherService", "Weather types JSON: ${alarmRequest.weatherTypes}, condition type: ${alarmRequest.weatherConditionType}")
+            Log.d("WeatherFetcherService", "Converted weather types: ${alarmRequest.weatherTypesString}")
             
             // Process weather alarm in background
-            processWeatherAlarmWithRetry(weatherTypesString)
+            processWeatherAlarmWithRetry(alarmRequest, startId)
         } else {
             Log.e("WeatherFetcherService", "Intent is null, ringing alarm with error")
-            ringAlarm("Weather service started with null intent")
+            ringAlarm(alarmRequest, startId, "Weather service started with null intent")
         }
         
         return START_NOT_STICKY
     }
     
-    private fun processWeatherAlarmWithRetry(weatherTypesString: String) {
+    private fun processWeatherAlarmWithRetry(alarmRequest: WeatherAlarmRequest, startId: Int) {
         Thread {
             var attempt = 1
             var success = false
@@ -101,7 +104,7 @@ class WeatherFetcherService() : Service() {
                     if (!isNetworkAvailable()) {
                         Log.w("WeatherFetcherService", "No network connectivity - attempt $attempt")
                         if (attempt == MAX_RETRIES) {
-                            ringAlarm("No network connectivity after $MAX_RETRIES attempts - defaulting to ring")
+                            ringAlarm(alarmRequest, startId, "No network connectivity after $MAX_RETRIES attempts - defaulting to ring")
                             return@Thread
                         }
                         Thread.sleep(3000) // Wait 3 seconds before retry
@@ -116,7 +119,7 @@ class WeatherFetcherService() : Service() {
                     if (location == "null" || location.isEmpty()) {
                         Log.w("WeatherFetcherService", "Failed to get location - attempt $attempt")
                         if (attempt == MAX_RETRIES) {
-                            ringAlarm("Location unavailable after $MAX_RETRIES attempts - defaulting to ring")
+                            ringAlarm(alarmRequest, startId, "Location unavailable after $MAX_RETRIES attempts - defaulting to ring")
                             return@Thread
                         }
                         Thread.sleep(2000) // Wait 2 seconds before retry
@@ -128,24 +131,24 @@ class WeatherFetcherService() : Service() {
                     if (current.size == 2) {
                         val currentLatitude = current[0].toDouble()
                         val currentLongitude = current[1].toDouble()
-                        OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast?latitude=${currentLatitude}&longitude=${currentLongitude}&current=rain,snowfall,cloud_cover,wind_speed_10m"
-                        Log.d("WeatherAPI", "API URL (attempt $attempt): $OPEN_METEO_URL")
+                        val weatherUrl = "https://api.open-meteo.com/v1/forecast?latitude=${currentLatitude}&longitude=${currentLongitude}&current=rain,snowfall,cloud_cover,wind_speed_10m"
+                        Log.d("WeatherAPI", "API URL (attempt $attempt): $weatherUrl")
                         
                         // Fetch weather with retry logic
-                        fetchWeatherWithRetry(weatherTypesString, attempt)
+                        fetchWeatherWithRetry(alarmRequest, weatherUrl, attempt, startId)
                         success = true // fetchWeatherWithRetry handles its own logic
                         return@Thread
                     } else {
                         Log.e("WeatherFetcherService", "Invalid location format: $location - attempt $attempt")
                         if (attempt == MAX_RETRIES) {
-                            ringAlarm("Invalid location format after $MAX_RETRIES attempts - defaulting to ring")
+                            ringAlarm(alarmRequest, startId, "Invalid location format after $MAX_RETRIES attempts - defaulting to ring")
                             return@Thread
                         }
                     }
                 } catch (e: Exception) {
                     Log.e("WeatherFetcherService", "Error in attempt $attempt: ${e.message}")
                     if (attempt == MAX_RETRIES) {
-                        ringAlarm("Weather processing failed after $MAX_RETRIES attempts - defaulting to ring")
+                        ringAlarm(alarmRequest, startId, "Weather processing failed after $MAX_RETRIES attempts - defaulting to ring")
                         return@Thread
                     }
                 }
@@ -182,11 +185,16 @@ class WeatherFetcherService() : Service() {
         return LocationHelper(this).getCurrentLocation()
     }
     
-    private fun fetchWeatherWithRetry(weatherTypesString: String, currentAttempt: Int) {
+    private fun fetchWeatherWithRetry(
+        alarmRequest: WeatherAlarmRequest,
+        weatherUrl: String,
+        currentAttempt: Int,
+        startId: Int
+    ) {
         var currentWeather = ""
         val logdbHelper = LogDatabaseHelper(this@WeatherFetcherService)
         
-        val request = GsonRequest(OPEN_METEO_URL, WeatherModel::class.java,
+        val gsonRequest = GsonRequest(weatherUrl, WeatherModel::class.java,
             { response ->
                 Log.d("WeatherFetcherService", "Weather API response received successfully")
                 
@@ -208,18 +216,18 @@ class WeatherFetcherService() : Service() {
                 }
                 
                 Log.d("Weather", "Current weather: $currentWeather")
-                Log.d("WeatherTypes", "Selected types: $weatherTypesString")
+                Log.d("WeatherTypes", "Selected types: ${alarmRequest.weatherTypesString}")
                 
                 // Check if all weather types are selected (special case)
                 val allWeatherTypes = "sunny,cloudy,rainy,windy,stormy"
-                val allTypesSelected = weatherTypesString == allWeatherTypes
+                val allTypesSelected = alarmRequest.weatherTypesString == allWeatherTypes
                 
-                val weatherMatches = weatherTypesString.contains(currentWeather)
+                val weatherMatches = alarmRequest.weatherTypesString.contains(currentWeather)
                 Log.d("WeatherMatch", "Weather matches selected types: $weatherMatches")
                 Log.d("WeatherMatch", "All weather types selected: $allTypesSelected")
                 
                 // Add condition type name for better debugging
-                val conditionTypeName = when (weatherConditionType) {
+                val conditionTypeName = when (alarmRequest.weatherConditionType) {
                     0 -> "OFF"
                     1 -> "RING_WHEN_MATCH"
                     2 -> "CANCEL_WHEN_MATCH"
@@ -229,86 +237,94 @@ class WeatherFetcherService() : Service() {
                 }
                 
                 Log.d("WeatherCondition", "=== WEATHER CONDITION TEST ===")
-                Log.d("WeatherCondition", "Condition Type: $conditionTypeName (index: $weatherConditionType)")
+                Log.d("WeatherCondition", "Condition Type: $conditionTypeName (index: ${alarmRequest.weatherConditionType})")
                 Log.d("WeatherCondition", "Current Weather: $currentWeather")
-                Log.d("WeatherCondition", "Selected Weather Types: $weatherTypesString")
+                Log.d("WeatherCondition", "Selected Weather Types: ${alarmRequest.weatherTypesString}")
                 Log.d("WeatherCondition", "Weather Matches Selection: $weatherMatches")
                 
+                var shouldRingThisAlarm = true
+
                 // Enhanced weather condition logic
-                when (weatherConditionType) {
+                when (alarmRequest.weatherConditionType) {
                     0 -> { // off - no weather condition
-                        shouldRing = true
+                        shouldRingThisAlarm = true
                         Log.d("WeatherCondition", "OFF: Alarm will ring regardless of weather")
                     }
                     1 -> { // ringWhenMatch - ring when weather matches selected types
-                        shouldRing = weatherMatches
-                        Log.d("WeatherCondition", "RING_WHEN_MATCH: shouldRing = $shouldRing (${if (weatherMatches) "weather matches" else "weather doesn't match"})")
+                        shouldRingThisAlarm = weatherMatches
+                        Log.d("WeatherCondition", "RING_WHEN_MATCH: shouldRing = $shouldRingThisAlarm (${if (weatherMatches) "weather matches" else "weather doesn't match"})")
                     }
                     2 -> { // cancelWhenMatch - cancel when weather matches selected types
                         if (allTypesSelected) {
                             // Special case: if all weather types are selected, always ring (user wants no weather restrictions)
-                            shouldRing = true
+                            shouldRingThisAlarm = true
                             Log.d("WeatherCondition", "CANCEL_WHEN_MATCH: All weather types selected - treating as no weather restrictions, shouldRing = true")
                         } else {
-                            shouldRing = !weatherMatches
-                            Log.d("WeatherCondition", "CANCEL_WHEN_MATCH: shouldRing = $shouldRing (${if (!weatherMatches) "weather doesn't match, so ring" else "weather matches, so cancel"})")
+                            shouldRingThisAlarm = !weatherMatches
+                            Log.d("WeatherCondition", "CANCEL_WHEN_MATCH: shouldRing = $shouldRingThisAlarm (${if (!weatherMatches) "weather doesn't match, so ring" else "weather matches, so cancel"})")
                         }
                     }
                     3 -> { // ringWhenDifferent - ring when weather is different from selected types
                         if (allTypesSelected) {
                             // Special case: if all weather types are selected, never ring (no weather is different from all types)
-                            shouldRing = false
+                            shouldRingThisAlarm = false
                             Log.d("WeatherCondition", "RING_WHEN_DIFFERENT: All weather types selected - no weather can be different, shouldRing = false")
                         } else {
-                            shouldRing = !weatherMatches
-                            Log.d("WeatherCondition", "RING_WHEN_DIFFERENT: shouldRing = $shouldRing (${if (!weatherMatches) "weather is different, so ring" else "weather matches, so don't ring"})")
+                            shouldRingThisAlarm = !weatherMatches
+                            Log.d("WeatherCondition", "RING_WHEN_DIFFERENT: shouldRing = $shouldRingThisAlarm (${if (!weatherMatches) "weather is different, so ring" else "weather matches, so don't ring"})")
                         }
                     }
                     4 -> { // cancelWhenDifferent - cancel when weather is different from selected types
                         if (allTypesSelected) {
                             // Special case: if all weather types are selected, always ring (no weather is different to cancel)
-                            shouldRing = true
+                            shouldRingThisAlarm = true
                             Log.d("WeatherCondition", "CANCEL_WHEN_DIFFERENT: All weather types selected - no weather is different to cancel, shouldRing = true")
                         } else {
-                            shouldRing = weatherMatches
-                            Log.d("WeatherCondition", "CANCEL_WHEN_DIFFERENT: shouldRing = $shouldRing (${if (weatherMatches) "weather matches, so ring" else "weather is different, so cancel"})")
+                            shouldRingThisAlarm = weatherMatches
+                            Log.d("WeatherCondition", "CANCEL_WHEN_DIFFERENT: shouldRing = $shouldRingThisAlarm (${if (weatherMatches) "weather matches, so ring" else "weather is different, so cancel"})")
                         }
                     }
                     else -> {
-                        shouldRing = true
-                        Log.d("WeatherCondition", "Unknown condition type $weatherConditionType - defaulting to ring")
+                        shouldRingThisAlarm = true
+                        Log.d("WeatherCondition", "Unknown condition type ${alarmRequest.weatherConditionType} - defaulting to ring")
                     }
                 }
                 
                 Log.d("WeatherCondition", "=== FINAL DECISION ===")
-                Log.d("WeatherCondition", "Should Ring Alarm: $shouldRing")
+                Log.d("WeatherCondition", "Should Ring Alarm: $shouldRingThisAlarm")
                 Log.d("WeatherCondition", "=== END TEST ===")
                 
-                val conditionMessage = "Weather condition ($conditionTypeName) evaluated: current weather is $currentWeather, selected types: $weatherTypesString, matches: $weatherMatches"
+                val conditionMessage = "Weather condition ($conditionTypeName) evaluated: current weather is $currentWeather, selected types: ${alarmRequest.weatherTypesString}, matches: $weatherMatches"
                 
-                if (shouldRing) {
-                    ringAlarm(conditionMessage)
+                if (shouldRingThisAlarm) {
+                    ringAlarm(alarmRequest, startId, conditionMessage)
                 } else {
-                    cancelAlarm(conditionMessage)
+                    cancelAlarm(startId, conditionMessage)
                 }
             },
             { error ->
                 Log.e("WeatherFetcherService", "Weather API error (attempt $currentAttempt): $error")
-                handleWeatherApiError(error, currentAttempt)
+                handleWeatherApiError(error, alarmRequest, weatherUrl, currentAttempt, startId)
             })
 
         // Set custom retry policy with timeouts
-        request.retryPolicy = DefaultRetryPolicy(
+        gsonRequest.retryPolicy = DefaultRetryPolicy(
             WEATHER_API_TIMEOUT.toInt(), // timeout
             0, // no Volley retries (we handle our own)
             DefaultRetryPolicy.DEFAULT_BACKOFF_MULT
         )
 
         // Add the request to the Volley request queue
-        Volley.newRequestQueue(this).add(request)
+        Volley.newRequestQueue(this).add(gsonRequest)
     }
     
-    private fun handleWeatherApiError(error: VolleyError, currentAttempt: Int) {
+    private fun handleWeatherApiError(
+        error: VolleyError,
+        alarmRequest: WeatherAlarmRequest,
+        weatherUrl: String,
+        currentAttempt: Int,
+        startId: Int
+    ) {
         val errorMessage = when (error) {
             is TimeoutError -> "API timeout"
             else -> error.message ?: "Unknown error"
@@ -319,26 +335,29 @@ class WeatherFetcherService() : Service() {
         if (currentAttempt < MAX_RETRIES) {
             Log.d("WeatherFetcherService", "Retrying weather API call in 3 seconds... (attempt ${currentAttempt + 1}/$MAX_RETRIES)")
             Timer().schedule(3000) {
-                val weatherTypesString = getWeatherConditions(weatherTypes)
-                fetchWeatherWithRetry(weatherTypesString, currentAttempt + 1)
+                fetchWeatherWithRetry(alarmRequest, weatherUrl, currentAttempt + 1, startId)
             }
         } else {
             Log.e("WeatherFetcherService", "Weather API failed after $MAX_RETRIES attempts - defaulting to ring")
-            ringAlarm("Weather API failed after $MAX_RETRIES attempts - defaulting to ring")
+            ringAlarm(alarmRequest, startId, "Weather API failed after $MAX_RETRIES attempts - defaulting to ring")
         }
     }
     
-    private fun ringAlarm(logMessage: String) {
+    private fun ringAlarm(
+        alarmRequest: WeatherAlarmRequest,
+        startId: Int,
+        logMessage: String
+    ) {
         val logdbHelper = LogDatabaseHelper(this@WeatherFetcherService)
         val flutterIntent = Intent(this@WeatherFetcherService, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             putExtra("initialRoute", "/")
             putExtra("alarmRing", "true")
             putExtra("isAlarm", "true")
-            if (alarmID.isNotEmpty()) {
-                putExtra("alarmID", alarmID)
+            if (alarmRequest.alarmID.isNotEmpty()) {
+                putExtra("alarmID", alarmRequest.alarmID)
             }
-            if (isSharedAlarm) {
+            if (alarmRequest.isSharedAlarm) {
                 putExtra("isSharedAlarm", true)
             }
         }
@@ -355,11 +374,11 @@ class WeatherFetcherService() : Service() {
         
         // Stop service after a short delay to ensure app launch
         Timer().schedule(2000) {
-            stopSelf()
+            stopSelf(startId)
         }
     }
     
-    private fun cancelAlarm(logMessage: String) {
+    private fun cancelAlarm(startId: Int, logMessage: String) {
         val logdbHelper = LogDatabaseHelper(this@WeatherFetcherService)
         logdbHelper.insertLog(
             "Alarm cancelled. $logMessage",
@@ -370,7 +389,7 @@ class WeatherFetcherService() : Service() {
         
         // Stop service immediately if alarm is canceled
         Timer().schedule(1000) {
-            stopSelf()
+            stopSelf(startId)
         }
     }
     

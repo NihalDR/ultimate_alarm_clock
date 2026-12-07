@@ -33,12 +33,15 @@ class LocationFetcherService : Service() {
     private val CHANNEL_ID = "location_fetcher_channel"
     private val notificationId = 4
 
+    private data class LocationAlarmRequest(
+        val alarmID: String,
+        val targetLocation: String,
+        val isSharedAlarm: Boolean,
+        val locationConditionType: Int
+    )
+
     private lateinit var sharedPreferences: SharedPreferences
     private lateinit var displayManager: DisplayManager
-    private var locationConditionType: Int = 2 // Default value
-    private var alarmID: String = ""
-    private var targetLocation: String = ""
-    private var isSharedAlarm: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -49,6 +52,13 @@ class LocationFetcherService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d("LocationFetcherService", "onStartCommand called")
+
+        val request = LocationAlarmRequest(
+            alarmID = intent?.getStringExtra("alarmID") ?: "",
+            targetLocation = intent?.getStringExtra("location") ?: "",
+            isSharedAlarm = intent?.getBooleanExtra("isSharedAlarm", false) ?: false,
+            locationConditionType = intent?.getIntExtra("locationConditionType", 2) ?: 2
+        )
         
         // CRITICAL: Start foreground service IMMEDIATELY to prevent timeout on strict devices
         try {
@@ -57,42 +67,55 @@ class LocationFetcherService : Service() {
         } catch (e: Exception) {
             Log.e("LocationFetcherService", "❌ Failed to start foreground service: ${e.message}")
             // If we can't start foreground service, ring alarm immediately and stop
-            ringAlarmWithError("Failed to start location service: ${e.message}")
+            ringAlarmWithError(request, startId, "Failed to start location service: ${e.message}")
             return START_NOT_STICKY
         }
         
-        // Extract data from intent
-        alarmID = intent?.getStringExtra("alarmID") ?: ""
-        targetLocation = intent?.getStringExtra("location") ?: ""
-        isSharedAlarm = intent?.getBooleanExtra("isSharedAlarm", false) ?: false
-        locationConditionType = intent?.getIntExtra("locationConditionType", 2) ?: 2
-        
-        Log.d("LocationFetcherService", "Processing alarm - ID: $alarmID, isShared: $isSharedAlarm")
-        Log.d("LocationFetcherService", "LocationConditionType from intent: $locationConditionType")
-        Log.d("LocationFetcherService", "Target location: $targetLocation")
+        Log.d("LocationFetcherService", "Processing alarm - ID: ${request.alarmID}, isShared: ${request.isSharedAlarm}")
+        Log.d("LocationFetcherService", "LocationConditionType from intent: ${request.locationConditionType}")
+        Log.d("LocationFetcherService", "Target location: ${request.targetLocation}")
         
         // Validate location data
-        if (targetLocation.isEmpty() || targetLocation == "0.0,0.0") {
-            Log.e("LocationFetcherService", "Invalid target location: $targetLocation")
+        if (request.targetLocation.isEmpty() || request.targetLocation == "0.0,0.0") {
+            Log.e("LocationFetcherService", "Invalid target location: ${request.targetLocation}")
             // Still ring the alarm if location data is invalid
-            ringAlarmWithError("Invalid target location data")
+            ringAlarmWithError(request, startId, "Invalid target location data")
             return START_NOT_STICKY
         }
         
         // Process location alarm in background thread to avoid blocking
         Thread {
             try {
-                processLocationAlarm()
+                processLocationAlarm(request, startId)
             } catch (e: Exception) {
                 Log.e("LocationFetcherService", "Error processing location alarm: ${e.message}")
-                ringAlarmWithError("Error processing location: ${e.message}")
+                ringAlarmWithError(request, startId, "Error processing location: ${e.message}")
             }
         }.start()
         
         return START_NOT_STICKY
     }
+
+    private fun buildRingIntent(request: LocationAlarmRequest): Intent {
+        return Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            putExtra("initialRoute", "/")
+            putExtra("alarmRing", "true")
+            putExtra("isAlarm", "true")
+            if (request.alarmID.isNotEmpty()) {
+                putExtra("alarmID", request.alarmID)
+            }
+            if (request.isSharedAlarm) {
+                putExtra("isSharedAlarm", true)
+            }
+        }
+    }
     
-    private fun ringAlarmWithError(errorMessage: String) {
+    private fun ringAlarmWithError(
+        request: LocationAlarmRequest,
+        startId: Int,
+        errorMessage: String
+    ) {
         Log.e("LocationFetcherService", "Ringing alarm due to error: $errorMessage")
         val logdbHelper = LogDatabaseHelper(this)
         logdbHelper.insertLog(
@@ -102,18 +125,7 @@ class LocationFetcherService : Service() {
             hasRung = 1
         )
         
-        val flutterIntent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            putExtra("initialRoute", "/")
-            putExtra("alarmRing", "true")
-            putExtra("isAlarm", "true")
-            if (alarmID.isNotEmpty()) {
-                putExtra("alarmID", alarmID)
-            }
-            if (isSharedAlarm) {
-                putExtra("isSharedAlarm", true)
-            }
-        }
+        val flutterIntent = buildRingIntent(request)
         
         // Start alarm immediately when there's an error
         println("ANDROID STARTING APP DUE TO ERROR")
@@ -121,11 +133,11 @@ class LocationFetcherService : Service() {
         
         // Stop service after a short delay to ensure app launch
         Timer().schedule(2000) {
-            stopSelf()
+            stopSelf(startId)
         }
     }
 
-    private fun processLocationAlarm() {
+    private fun processLocationAlarm(request: LocationAlarmRequest, startId: Int) {
         runBlocking {
             Log.d("LocationFetcherService", "Starting location fetch...")
             
@@ -156,12 +168,12 @@ class LocationFetcherService : Service() {
             // Handle location fetch failures
             if (location == "timeout" || location == "error" || location.isEmpty()) {
                 Log.e("LocationFetcherService", "Failed to get location: $location")
-                ringAlarmWithError("Failed to get current location: $location")
+                ringAlarmWithError(request, startId, "Failed to get current location: $location")
                 return@runBlocking
             }
             
             // Use targetLocation from intent instead of SharedPreferences
-            val setLocationString = targetLocation
+            val setLocationString = request.targetLocation
             
             val current = location.split(",")
             if (current.size == 2) {
@@ -170,12 +182,12 @@ class LocationFetcherService : Service() {
                     currentLongitude = current[1].toDouble()
                 } catch (e: NumberFormatException) {
                     Log.e("LocationFetcherService", "Invalid current location format: $location")
-                    ringAlarmWithError("Invalid current location format")
+                    ringAlarmWithError(request, startId, "Invalid current location format")
                     return@runBlocking
                 }
             } else {
                 Log.e("LocationFetcherService", "Invalid current location format. Expected: \"lat,long\"")
-                ringAlarmWithError("Invalid current location format")
+                ringAlarmWithError(request, startId, "Invalid current location format")
                 return@runBlocking
             }
             
@@ -186,12 +198,12 @@ class LocationFetcherService : Service() {
                     destinationLongitude = destination[1].toDouble()
                 } catch (e: NumberFormatException) {
                     Log.e("LocationFetcherService", "Invalid destination location format: $setLocationString")
-                    ringAlarmWithError("Invalid destination location format")
+                    ringAlarmWithError(request, startId, "Invalid destination location format")
                     return@runBlocking
                 }
             } else {
                 Log.e("LocationFetcherService", "Invalid destination location format. Expected: \"lat,long\"")
-                ringAlarmWithError("Invalid destination location format")
+                ringAlarmWithError(request, startId, "Invalid destination location format")
                 return@runBlocking
             }
             val distance = calculateDistance(
@@ -202,10 +214,10 @@ class LocationFetcherService : Service() {
             val isWithin500m = distance < 500.0
             
             Log.d("Distance", "distance ${distance}")
-            Log.d("LocationCondition", "type ${locationConditionType}")
+            Log.d("LocationCondition", "type ${request.locationConditionType}")
             
             // Add detailed condition type logging
-            val conditionTypeName = when (locationConditionType) {
+            val conditionTypeName = when (request.locationConditionType) {
                 0 -> "OFF"
                 1 -> "RING_WHEN_AT"
                 2 -> "CANCEL_WHEN_AT" 
@@ -215,7 +227,7 @@ class LocationFetcherService : Service() {
             }
             
             Log.d("LocationCondition", "=== LOCATION CONDITION TEST ===")
-            Log.d("LocationCondition", "Condition Type: $conditionTypeName (index: $locationConditionType)")
+            Log.d("LocationCondition", "Condition Type: $conditionTypeName (index: ${request.locationConditionType})")
             Log.d("LocationCondition", "Current Location: $currentLatitude, $currentLongitude")
             Log.d("LocationCondition", "Target Location: $destinationLatitude, $destinationLongitude") 
             Log.d("LocationCondition", "Distance: ${String.format("%.2f", distance)}m")
@@ -224,7 +236,7 @@ class LocationFetcherService : Service() {
             var shouldRingAlarm = false
             var logMessage = ""
             
-            when (locationConditionType) {
+            when (request.locationConditionType) {
                 0 -> { // Off - should not reach here, but handle gracefully
                     shouldRingAlarm = true
                     logMessage = "Location condition is off, alarm rings normally"
@@ -274,19 +286,7 @@ class LocationFetcherService : Service() {
             Log.d("LocationCondition", "=== END TEST ===")
 
             if (shouldRingAlarm) {
-                val flutterIntent =
-                    Intent(this@LocationFetcherService, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                        putExtra("initialRoute", "/")
-                        putExtra("alarmRing", "true")
-                        putExtra("isAlarm", "true")
-                        if (alarmID.isNotEmpty()) {
-                            putExtra("alarmID", alarmID)
-                        }
-                        if (isSharedAlarm) {
-                            putExtra("isSharedAlarm", true)
-                        }
-                    }
+                val flutterIntent = buildRingIntent(request)
 
                 // Start alarm immediately after location evaluation
                 println("ANDROID STARTING APP")
@@ -300,7 +300,7 @@ class LocationFetcherService : Service() {
                 
                 // Stop service after a short delay to ensure app launch
                 Timer().schedule(2000){
-                    stopSelf()
+                    stopSelf(startId)
                 }
             } else {
                 logdbHelper.insertLog(
@@ -311,7 +311,7 @@ class LocationFetcherService : Service() {
                 )
                 // Stop service immediately if alarm is canceled
                 Timer().schedule(1000){
-                    stopSelf()
+                    stopSelf(startId)
                 }
             }
         }

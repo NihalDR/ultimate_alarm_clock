@@ -290,10 +290,13 @@ class FirestoreDb {
     AlarmModel alarmRecord,
     bool wantNextAlarm, {
     String? triggeredAlarmId,
+    String? excludedAlarmId,
     DateTime? now,
   }) async {
     if (user == null) {
-      alarmRecord.minutesSinceMidnight = -1;
+      alarmRecord
+        ..minutesSinceMidnight = -1
+        ..isEnabled = false;
       return alarmRecord;
     }
 
@@ -320,24 +323,37 @@ class FirestoreDb {
     if (!wantNextAlarm &&
         triggeredAlarmId != null &&
         triggeredAlarmId.isNotEmpty &&
+        triggeredAlarmId != excludedAlarmId &&
         !alarms.any(
           (alarm) =>
               alarm.alarmID == triggeredAlarmId ||
               alarm.firestoreId == triggeredAlarmId,
         )) {
-      final doc = await _firebaseFirestore
-          .collection('sharedAlarms')
-          .doc(triggeredAlarmId)
-          .get();
-      if (doc.exists) {
-        final triggeredAlarm = AlarmModel.fromDocumentSnapshot(
-          documentSnapshot: doc,
-          user: user,
-        );
-        if (triggeredAlarm.isEnabled) {
-          return triggeredAlarm;
+      try {
+        final doc = await _firebaseFirestore
+            .collection('sharedAlarms')
+            .doc(triggeredAlarmId)
+            .get();
+        if (doc.exists) {
+          final triggeredAlarm = AlarmModel.fromDocumentSnapshot(
+            documentSnapshot: doc,
+            user: user,
+          );
+          final isMember = triggeredAlarm.ownerId == user.id ||
+              (triggeredAlarm.sharedUserIds?.contains(user.id) ?? false);
+          if (triggeredAlarm.isEnabled && isMember) {
+            return triggeredAlarm;
+          }
         }
+      } catch (e) {
+        debugPrint(
+          'Failed direct lookup for triggered shared alarm $triggeredAlarmId: $e',
+        );
       }
+      alarmRecord
+        ..minutesSinceMidnight = -1
+        ..isEnabled = false;
+      return alarmRecord;
     }
 
     return Utils.selectLatestAlarm(
@@ -345,6 +361,7 @@ class FirestoreDb {
       alarmRecord,
       wantNextAlarm: wantNextAlarm,
       triggeredAlarmId: triggeredAlarmId,
+      excludedAlarmId: excludedAlarmId,
       now: currentTime,
     );
   }

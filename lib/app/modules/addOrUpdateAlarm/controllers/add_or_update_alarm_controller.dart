@@ -380,21 +380,31 @@ class AddOrUpdateAlarmController extends GetxController {
     }
   }
 
+  ({DateTime dateTime, DateTime date, bool ringOn}) resolveEffectiveSchedule({
+    DateTime? time,
+    DateTime? date,
+    DateTime? now,
+  }) {
+    return TimezoneUtils.resolveEffectiveSchedule(
+      selectedTime: selectedTime.value,
+      selectedDate: date ?? selectedDate.value,
+      isFutureDate: isFutureDate.value,
+      isTimezoneEnabled: isTimezoneEnabled.value,
+      targetTimezoneId: selectedTimezoneId.value,
+      localTimezoneId: deviceTimezoneId.value,
+      explicitTime: time,
+      now: now,
+    );
+  }
+
   void _refreshTimeToAlarm({DateTime? time, DateTime? date}) {
-    final DateTime effectiveTime;
-    if (time != null) {
-      effectiveTime = time;
-    } else if (isTimezoneEnabled.value && selectedTimezoneId.value.isNotEmpty) {
-      effectiveTime = getTimezoneAwareAlarmTime();
-    } else {
-      effectiveTime = selectedTime.value;
-    }
+    final schedule = resolveEffectiveSchedule(time: time, date: date);
 
     timeToAlarm.value = Utils.timeUntilAlarm(
-      TimeOfDay.fromDateTime(effectiveTime),
+      TimeOfDay.fromDateTime(schedule.dateTime),
       repeatDays,
-      date ?? selectedDate.value,
-      isFutureDate.value,
+      schedule.date,
+      schedule.ringOn,
     );
   }
 
@@ -428,49 +438,19 @@ class AddOrUpdateAlarmController extends GetxController {
     );
   }
 
-  DateTime getTimezoneAwareAlarmTime() {
+  DateTime getTimezoneAwareAlarmTime({DateTime? date}) {
     if (!isTimezoneEnabled.value || selectedTimezoneId.value.isEmpty) {
       return selectedTime.value;
     }
 
     try {
-      // selectedTime now contains the TARGET timezone time (after conversion)
-      // We need to convert it back to LOCAL time for scheduling
-      final targetTime = TimeOfDay.fromDateTime(selectedTime.value);
-      final currentDate = selectedDate.value;
-      
-      // Create target timezone DateTime
-      final targetDateTime = DateTime(
-        currentDate.year,
-        currentDate.month,
-        currentDate.day,
-        targetTime.hour,
-        targetTime.minute,
-      );
-      
-      // Convert from target timezone to local timezone for scheduling
-      final targetLocation = tz.getLocation(selectedTimezoneId.value);
-      final localLocation = tz.getLocation(deviceTimezoneId.value);
-      
-      // Create proper TZDateTime in target timezone
-      final targetTZDateTime = tz.TZDateTime(
-        targetLocation,
-        currentDate.year,
-        currentDate.month,
-        currentDate.day,
-        targetTime.hour,
-        targetTime.minute,
-      );
-      
-      // Convert to local timezone for scheduling  
-      final localTZDateTime = tz.TZDateTime.from(targetTZDateTime, localLocation);
-      
-      return DateTime(
-        localTZDateTime.year,
-        localTZDateTime.month,
-        localTZDateTime.day,
-        localTZDateTime.hour,
-        localTZDateTime.minute,
+      // selectedTime contains the TARGET timezone time (after conversion).
+      // Convert it back to LOCAL date and time for scheduling.
+      return TimezoneUtils.convertTargetDateTimeToLocal(
+        targetDate: date ?? selectedDate.value,
+        targetTime: TimeOfDay.fromDateTime(selectedTime.value),
+        targetTimezoneId: selectedTimezoneId.value,
+        localTimezoneId: deviceTimezoneId.value,
       );
     } catch (e) {
       // Fallback to selected time if timezone conversion fails
@@ -479,9 +459,9 @@ class AddOrUpdateAlarmController extends GetxController {
     }
   }
 
-  int getTimezoneAwareIntervalToAlarm() {
-    final alarmTime = getTimezoneAwareAlarmTime();
-    return Utils.getMillisecondsToAlarm(DateTime.now(), alarmTime);
+  int getTimezoneAwareIntervalToAlarm({DateTime? now}) {
+    final schedule = resolveEffectiveSchedule(now: now);
+    return Utils.getMillisecondsToAlarm(now ?? DateTime.now(), schedule.dateTime);
   }
 
   checkOverlayPermissionAndNavigate() async {
@@ -1498,6 +1478,8 @@ class AddOrUpdateAlarmController extends GetxController {
     }
 
     
+    final schedule = resolveEffectiveSchedule();
+
     debugPrint('🔔 Creating alarm with maxSnoozeCount: ${maxSnoozeCount.value}');
     return AlarmModel(
       snoozeDuration: snoozeDuration.value,
@@ -1520,11 +1502,11 @@ class AddOrUpdateAlarmController extends GetxController {
       activityInterval: activityInterval.value * 60000,
       days: repeatDays.toList(),
       alarmTime:
-          Utils.timeOfDayToString(TimeOfDay.fromDateTime(getTimezoneAwareAlarmTime())),
+          Utils.timeOfDayToString(TimeOfDay.fromDateTime(schedule.dateTime)),
       intervalToAlarm: getTimezoneAwareIntervalToAlarm(),
       isActivityEnabled: isActivityenabled.value,
       minutesSinceMidnight:
-          Utils.timeOfDayToInt(TimeOfDay.fromDateTime(getTimezoneAwareAlarmTime())),
+          Utils.timeOfDayToInt(TimeOfDay.fromDateTime(schedule.dateTime)),
       isLocationEnabled: isLocationEnabled.value,
       locationConditionType: locationConditionType.value.index,
       weatherTypes: Utils.getIntFromWeatherTypes(selectedWeather.toList()),
@@ -1548,13 +1530,13 @@ class AddOrUpdateAlarmController extends GetxController {
       note: note.value,
       showMotivationalQuote: showMotivationalQuote.value,
       activityMonitor: isActivityMonitorenabled.value,
-      alarmDate: selectedDate.value.toString().substring(0, 11),
+      alarmDate: schedule.date.toString().substring(0, 11),
       profile: homeController.selectedProfile.value,
       isGuardian: isGuardian.value,
       guardianTimer: guardianTimer.value,
       guardian: guardian.value,
       isCall: isCall.value,
-      ringOn: isFutureDate.value,
+      ringOn: schedule.ringOn,
       isSunriseEnabled: isSunriseEnabled.value,
       sunriseDuration: sunriseDuration.value,
       sunriseIntensity: sunriseIntensity.value,
@@ -1739,29 +1721,37 @@ class AddOrUpdateAlarmController extends GetxController {
   }
 
   datePicker(BuildContext context) async {
-    final pickedDate = (await showDatePicker(
-          builder: (BuildContext context, Widget? child) {
-            return Theme(
-              data: themeController.currentTheme.value == ThemeMode.light
-                  ? ThemeData.light().copyWith(
-                      colorScheme: const ColorScheme.light(
-                        primary: kprimaryColor,
-                      ),
-                    )
-                  : ThemeData.dark().copyWith(
-                      colorScheme: const ColorScheme.dark(
-                        primary: kprimaryColor,
-                      ),
-                    ),
-              child: child!,
-            );
-          },
-          context: context,
-          currentDate: selectedDate.value,
-          firstDate: DateTime.now(),
-          lastDate: DateTime.now().add(const Duration(days: 355)),
-        )) ??
-        DateTime.now();
+    final previousDate = selectedDate.value;
+    final previousOnly = DateTime(
+      previousDate.year,
+      previousDate.month,
+      previousDate.day,
+    );
+    final pickedDate = await showDatePicker(
+      builder: (BuildContext context, Widget? child) {
+        return Theme(
+          data: themeController.currentTheme.value == ThemeMode.light
+              ? ThemeData.light().copyWith(
+                  colorScheme: const ColorScheme.light(
+                    primary: kprimaryColor,
+                  ),
+                )
+              : ThemeData.dark().copyWith(
+                  colorScheme: const ColorScheme.dark(
+                    primary: kprimaryColor,
+                  ),
+                ),
+          child: child!,
+        );
+      },
+      context: context,
+      currentDate: selectedDate.value,
+      firstDate: DateTime.now(),
+      lastDate: DateTime.now().add(const Duration(days: 355)),
+    );
+    if (pickedDate == null) {
+      return;
+    }
     final now = DateTime.now();
     final todayOnly = DateTime(now.year, now.month, now.day);
     final pickedOnly = DateTime(
@@ -1769,8 +1759,11 @@ class AddOrUpdateAlarmController extends GetxController {
       pickedDate.month,
       pickedDate.day,
     );
-    isFutureDate.value = pickedOnly.isAfter(todayOnly);
+    final keptSameDate = pickedOnly.isAtSameMomentAs(previousOnly);
+    isFutureDate.value = pickedOnly.isAfter(todayOnly) ||
+        (keptSameDate && isFutureDate.value);
     selectedDate.value = pickedDate;
+    _refreshTimeToAlarm(date: pickedDate);
   }
 
   void showToast({

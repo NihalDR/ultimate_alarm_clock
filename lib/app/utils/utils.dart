@@ -692,23 +692,31 @@ class Utils {
       return null;
     }
 
-    final currentMinutes = currentTime.hour * 60 + currentTime.minute;
     final hasRepeatDays = alarm.days.any((day) => day);
     final parsedDate = tryParseAlarmDate(alarm.alarmDate);
+    final alarmHour = alarm.minutesSinceMidnight ~/ 60;
+    final alarmMinute = alarm.minutesSinceMidnight % 60;
 
     for (int dayOffset = 0; dayOffset <= 1; dayOffset++) {
-      final elapsed =
-          dayOffset * Duration.minutesPerDay +
-          (currentMinutes - alarm.minutesSinceMidnight);
-      if (elapsed < 0 || elapsed > maxLookbackMinutes) {
-        continue;
-      }
-
       final candidateDate = DateTime(
         currentTime.year,
         currentTime.month,
         currentTime.day - dayOffset,
       );
+      final candidateOccurrence = DateTime(
+        candidateDate.year,
+        candidateDate.month,
+        candidateDate.day,
+        alarmHour,
+        alarmMinute,
+      );
+      if (currentTime.isBefore(candidateOccurrence)) {
+        continue;
+      }
+      final elapsed = currentTime.difference(candidateOccurrence).inMinutes;
+      if (elapsed > maxLookbackMinutes) {
+        continue;
+      }
 
       bool isRingOnDateMatch = false;
       if (parsedDate != null) {
@@ -753,10 +761,23 @@ class Utils {
     AlarmModel fallbackRecord, {
     required bool wantNextAlarm,
     String? triggeredAlarmId,
+    String? excludedAlarmId,
     DateTime? now,
   }) {
+    if (excludedAlarmId != null && excludedAlarmId.isNotEmpty) {
+      alarms = alarms
+          .where(
+            (alarm) =>
+                alarm.alarmID != excludedAlarmId &&
+                alarm.firestoreId != excludedAlarmId,
+          )
+          .toList();
+    }
+
     if (alarms.isEmpty) {
-      fallbackRecord.minutesSinceMidnight = -1;
+      fallbackRecord
+        ..minutesSinceMidnight = -1
+        ..isEnabled = false;
       return fallbackRecord;
     }
 
@@ -766,11 +787,16 @@ class Utils {
         triggeredAlarmId != null &&
         triggeredAlarmId.isNotEmpty) {
       for (final alarm in alarms) {
-        if (alarm.alarmID == triggeredAlarmId ||
-            alarm.firestoreId == triggeredAlarmId) {
+        if ((alarm.alarmID == triggeredAlarmId ||
+                alarm.firestoreId == triggeredAlarmId) &&
+            alarm.isEnabled) {
           return alarm;
         }
       }
+      fallbackRecord
+        ..minutesSinceMidnight = -1
+        ..isEnabled = false;
+      return fallbackRecord;
     }
 
     if (!wantNextAlarm) {

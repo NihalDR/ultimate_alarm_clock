@@ -383,4 +383,107 @@ class TimezoneUtils {
       return time.hour < 12 ? '$formattedTime AM' : '$formattedTime PM';
     }
   }
+
+  /// Converts a [targetDate] and [targetTime] wall-clock schedule in
+  /// [targetTimezoneId] into the equivalent wall-clock [DateTime] in
+  /// [localTimezoneId].
+  static DateTime convertTargetDateTimeToLocal({
+    required DateTime targetDate,
+    required TimeOfDay targetTime,
+    required String targetTimezoneId,
+    required String localTimezoneId,
+  }) {
+    final targetLocation = tz.getLocation(targetTimezoneId);
+    final localLocation = tz.getLocation(localTimezoneId);
+
+    final targetTZDateTime = tz.TZDateTime(
+      targetLocation,
+      targetDate.year,
+      targetDate.month,
+      targetDate.day,
+      targetTime.hour,
+      targetTime.minute,
+    );
+
+    final localTZDateTime =
+        tz.TZDateTime.from(targetTZDateTime, localLocation);
+
+    return DateTime(
+      localTZDateTime.year,
+      localTZDateTime.month,
+      localTZDateTime.day,
+      localTZDateTime.hour,
+      localTZDateTime.minute,
+    );
+  }
+
+  /// Resolves the effective local [DateTime], calendar date, and future-date
+  /// flag for an alarm, keeping `alarmDate` and `ringOn` aligned when timezone
+  /// conversion crosses midnight.
+  static ({DateTime dateTime, DateTime date, bool ringOn})
+      resolveEffectiveSchedule({
+    required DateTime selectedTime,
+    required DateTime selectedDate,
+    required bool isFutureDate,
+    required bool isTimezoneEnabled,
+    required String targetTimezoneId,
+    required String localTimezoneId,
+    DateTime? explicitTime,
+    DateTime? now,
+  }) {
+    final currentNow = now ?? DateTime.now();
+    final todayOnly = DateTime(
+      currentNow.year,
+      currentNow.month,
+      currentNow.day,
+    );
+    final selectedDateOnly = DateTime(
+      selectedDate.year,
+      selectedDate.month,
+      selectedDate.day,
+    );
+
+    if (explicitTime != null) {
+      return (
+        dateTime: explicitTime,
+        date: selectedDateOnly,
+        ringOn: isFutureDate,
+      );
+    }
+
+    if (isTimezoneEnabled &&
+        targetTimezoneId.isNotEmpty &&
+        localTimezoneId.isNotEmpty) {
+      try {
+        final converted = convertTargetDateTimeToLocal(
+          targetDate: selectedDate,
+          targetTime: TimeOfDay.fromDateTime(selectedTime),
+          targetTimezoneId: targetTimezoneId,
+          localTimezoneId: localTimezoneId,
+        );
+        final convertedDateOnly = DateTime(
+          converted.year,
+          converted.month,
+          converted.day,
+        );
+        final resolvedRingOn = convertedDateOnly.isAfter(todayOnly) ||
+            (convertedDateOnly.isAtSameMomentAs(selectedDateOnly) &&
+                !convertedDateOnly.isBefore(todayOnly) &&
+                isFutureDate);
+        return (
+          dateTime: converted,
+          date: convertedDateOnly,
+          ringOn: resolvedRingOn,
+        );
+      } catch (e) {
+        debugPrint('Error in timezone conversion for scheduling: $e');
+      }
+    }
+
+    return (
+      dateTime: selectedTime,
+      date: selectedDateOnly,
+      ringOn: isFutureDate,
+    );
+  }
 }

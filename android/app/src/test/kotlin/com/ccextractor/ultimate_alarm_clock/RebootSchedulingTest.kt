@@ -621,4 +621,50 @@ class RebootSchedulingTest {
         assertTrue(weatherMatchCancel.isRealResult)
         assertFalse(weatherMatchCancel.shouldRing)
     }
+
+    @Test
+    fun fcmRescheduleUsesFullRepeatScheduleInsteadOfSameDayDailyTime() {
+        // Thursday-only 10:00 UTC shared alarm receiving FCM on Monday 2026-12-07 09:00 UTC
+        val utc = TimeZone.getTimeZone("UTC")
+        val monday0900Utc = utcMillis(2026, 12, 7, 9, 0)
+        val thursday1000Utc = utcMillis(2026, 12, 10, 10, 0)
+        val thursday1100Utc = utcMillis(2026, 12, 10, 11, 0)
+
+        val unchangedTimeResult = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "10:00",
+            previousCachedTime = "10:00",
+            days = "0000100", // Thursday (Sunday-first)
+            alarmDate = "",
+            ringOn = 0,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            hasScheduleMetadata = true,
+            nowMillis = monday0900Utc,
+            localTimeZone = utc
+        )
+        assertNotNull(unchangedTimeResult)
+        assertEquals(thursday1000Utc, unchangedTimeResult!!.triggerAtMillis)
+        assertFalse(unchangedTimeResult.scheduleTimeChanged)
+
+        // When remote edit changes time to 11:00 on Monday 09:00, repeat mask still targets Thursday 11:00
+        val changedTimeResult = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "11:00",
+            previousCachedTime = "10:00",
+            days = "0000100",
+            alarmDate = "",
+            ringOn = 0,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            hasScheduleMetadata = true,
+            nowMillis = monday0900Utc,
+            localTimeZone = utc
+        )
+        assertNotNull(changedTimeResult)
+        assertEquals(thursday1100Utc, changedTimeResult!!.triggerAtMillis)
+        assertTrue(changedTimeResult.scheduleTimeChanged)
+    }
 }

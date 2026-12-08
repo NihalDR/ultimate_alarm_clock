@@ -3593,6 +3593,35 @@ void main() {
           now: DateTime(2026, 12, 8, 8, 5),
         );
         expect(matchedRolledOver.alarmID, 'rolled-one-time');
+
+        // 15. Native FCM reschedule alignment forces re-arm when nativeResyncPending is true
+        final thu1000 = DateTime(2026, 12, 10, 10, 0);
+        expect(
+          HomeController.shouldSkipSharedSchedule(
+            trackedId: 'shared-thu-1',
+            trackedTime: const TimeOfDay(hour: 10, minute: 0),
+            trackedOccurrence: thu1000,
+            trackedIsShared: true,
+            targetId: 'shared-thu-1',
+            targetTime: const TimeOfDay(hour: 10, minute: 0),
+            nextOccurrence: thu1000,
+            nativeResyncPending: false,
+          ),
+          isTrue,
+        );
+        expect(
+          HomeController.shouldSkipSharedSchedule(
+            trackedId: 'shared-thu-1',
+            trackedTime: const TimeOfDay(hour: 10, minute: 0),
+            trackedOccurrence: thu1000,
+            trackedIsShared: true,
+            targetId: 'shared-thu-1',
+            targetTime: const TimeOfDay(hour: 10, minute: 0),
+            nextOccurrence: thu1000,
+            nativeResyncPending: true,
+          ),
+          isFalse,
+        );
       },
     );
   });

@@ -706,8 +706,12 @@ class HomeController extends GetxController {
       
       if (latestSharedAlarm != null && shortestInterval > 0) {
         debugPrint('🎯 Selected shared alarm: ${latestSharedAlarm.alarmTime} (ID: ${latestSharedAlarm.firestoreId})');
-        
-      
+        final sharedId = latestSharedAlarm.firestoreId ?? '';
+        if (lastScheduledAlarmId != sharedId ||
+            lastScheduledAlarmOccurrence != latestOccurrence) {
+          clearAlarmTracking(sharedId, true);
+        }
+
         await updateSharedAlarmCache(
           latestSharedAlarm,
           shortestInterval,
@@ -1568,6 +1572,25 @@ class HomeController extends GetxController {
   }
 
   // Helper method to schedule an alarm if needed
+  static bool shouldSkipSharedSchedule({
+    required String? trackedId,
+    required TimeOfDay? trackedTime,
+    required DateTime? trackedOccurrence,
+    required bool? trackedIsShared,
+    required String targetId,
+    required TimeOfDay targetTime,
+    required DateTime nextOccurrence,
+    required bool nativeResyncPending,
+  }) {
+    if (nativeResyncPending || trackedIsShared != true) {
+      return false;
+    }
+    return trackedId == targetId &&
+        trackedTime?.hour == targetTime.hour &&
+        trackedTime?.minute == targetTime.minute &&
+        trackedOccurrence == nextOccurrence;
+  }
+
   Future<void> scheduleAlarmIfNeeded(AlarmModel alarm, bool isShared) async {
     if (!alarm.isEnabled) {
       debugPrint('Alarm is disabled, not scheduling: ${alarm.alarmTime}');
@@ -1608,17 +1631,37 @@ class HomeController extends GetxController {
     String alarmId = isShared ? (alarm.firestoreId ?? '') : alarm.alarmID.toString();
     
     // Enhanced tracking to prevent duplicate scheduling
+    bool nativeResyncPending = false;
+    if (isShared) {
+      try {
+        nativeResyncPending = await alarmChannel.invokeMethod<bool>(
+              'hasPendingNativeSharedResync',
+              {
+                'alarmID': alarmId,
+                'scheduledTriggerAtMs': nextOccurrence.millisecondsSinceEpoch,
+              },
+            ) ??
+            false;
+      } catch (_) {
+        nativeResyncPending = false;
+      }
+    }
     bool alreadyScheduled = false;
     final occurrenceKey =
         '${nextOccurrence.year}-${nextOccurrence.month}-${nextOccurrence.day}_${nextOccurrence.hour}:${nextOccurrence.minute}';
     String trackingKey = "${isShared ? 'shared' : 'local'}_${alarmId}_$occurrenceKey";
     
     if (isShared) {
-      alreadyScheduled = lastScheduledAlarmIsShared == true && 
-                        lastScheduledAlarmId == alarmId &&
-                        lastScheduledAlarmTime?.hour == alarmTimeOfDay.hour &&
-                        lastScheduledAlarmTime?.minute == alarmTimeOfDay.minute &&
-                        lastScheduledAlarmOccurrence == nextOccurrence;
+      alreadyScheduled = shouldSkipSharedSchedule(
+        trackedId: lastScheduledAlarmId,
+        trackedTime: lastScheduledAlarmTime,
+        trackedOccurrence: lastScheduledAlarmOccurrence,
+        trackedIsShared: lastScheduledAlarmIsShared,
+        targetId: alarmId,
+        targetTime: alarmTimeOfDay,
+        nextOccurrence: nextOccurrence,
+        nativeResyncPending: nativeResyncPending,
+      );
     } else {
       alreadyScheduled = lastScheduledLocalAlarmId == alarmId &&
                         lastScheduledLocalAlarmTime?.hour == alarmTimeOfDay.hour &&
@@ -1635,8 +1678,8 @@ class HomeController extends GetxController {
     final now = DateTime.now().millisecondsSinceEpoch;
     final lastScheduleKey = '${trackingKey}_lastScheduled';
     final lastScheduleTime = _recentScheduleCache[lastScheduleKey] ?? 0;
-    
-    if (now - lastScheduleTime < 10000) {
+
+    if (!nativeResyncPending && now - lastScheduleTime < 10000) {
       debugPrint('Preventing rapid rescheduling of ${isShared ? "shared" : "local"} alarm: ${alarm.alarmTime} (scheduled ${now - lastScheduleTime}ms ago)');
       return;
     }

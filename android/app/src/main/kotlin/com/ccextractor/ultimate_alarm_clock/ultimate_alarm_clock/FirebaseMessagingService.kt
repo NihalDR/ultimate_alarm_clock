@@ -144,14 +144,21 @@ class FirebaseMessagingService : FirebaseMessagingService() {
                 cancelSharedAlarm()
 
                 val nowMillis = System.currentTimeMillis()
-                val triggerAtMillis = parseAlarmTimeToTriggerAtMillis(newAlarmTime, nowMillis)
-                if (triggerAtMillis == null || triggerAtMillis <= nowMillis) {
+                val fcmSchedule = AlarmUtils.resolveFcmRescheduleSchedule(
+                    context = this,
+                    sharedPreferences = sharedPreferences,
+                    sharedAlarmId = alarmId,
+                    newAlarmTime = newAlarmTime,
+                    nowMillis = nowMillis
+                )
+                if (fcmSchedule == null || fcmSchedule.triggerAtMillis <= nowMillis) {
                     invalidAlarmTime = true
                     Log.e("FCM", "❌ New alarm time is in the past or invalid: $newAlarmTime")
                     clearSharedAlarmData(alarmId)
                     return@synchronized
                 }
-                val newIntervalToAlarm = triggerAtMillis - nowMillis
+                val triggerAtMillis = fcmSchedule.triggerAtMillis
+                val newIntervalToAlarm = (triggerAtMillis - nowMillis).coerceAtLeast(1L)
 
                 val isActivityEnabled =
                     sharedPreferences.getInt("flutter.shared_alarm_activity", 0) == 1
@@ -196,6 +203,14 @@ class FirebaseMessagingService : FirebaseMessagingService() {
                     AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS,
                     triggerAtMillis
                 )
+                editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, true)
+                if (fcmSchedule.scheduleTimeChanged) {
+                    editor.putString(AlarmUtils.PREF_SHARED_ALARM_MAIN_TIME, newAlarmTime)
+                    editor.putInt(AlarmUtils.PREF_SHARED_ALARM_OFFSET_MINUTES, 0)
+                    editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_IS_TZ_ENABLED, false)
+                    editor.remove(AlarmUtils.PREF_SHARED_ALARM_TARGET_TIME)
+                    editor.remove(AlarmUtils.PREF_SHARED_ALARM_TARGET_DATE)
+                }
                 editor.apply()
                 rescheduled = true
             }
@@ -232,37 +247,6 @@ class FirebaseMessagingService : FirebaseMessagingService() {
                 type = LogDatabaseHelper.LogType.DEV,
                 hasRung = 0
             )
-        }
-    }
-    
-    private fun parseAlarmTimeToTriggerAtMillis(alarmTime: String, nowMillis: Long): Long? {
-        try {
-            val parts = alarmTime.split(":")
-            if (parts.size != 2) return null
-
-            val hour = parts[0].trim().toInt()
-            val minute = parts[1].trim().toInt()
-            if (hour !in 0..23 || minute !in 0..59) return null
-
-            val calendar = Calendar.getInstance().apply {
-                timeInMillis = nowMillis
-                set(Calendar.HOUR_OF_DAY, hour)
-                set(Calendar.MINUTE, minute)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-
-            if (calendar.timeInMillis <= nowMillis) {
-                calendar.add(Calendar.DAY_OF_MONTH, 1)
-            }
-
-            val triggerAtMillis = calendar.timeInMillis
-            Log.d("FCM", "⏰ Parsed alarm time $alarmTime to triggerAtMillis: $triggerAtMillis (interval=${triggerAtMillis - nowMillis}ms)")
-
-            return triggerAtMillis
-        } catch (e: Exception) {
-            Log.e("FCM", "❌ Error parsing alarm time $alarmTime: ${e.message}")
-            return null
         }
     }
     

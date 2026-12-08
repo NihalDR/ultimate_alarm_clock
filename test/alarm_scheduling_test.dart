@@ -4509,6 +4509,502 @@ void main() {
         expect(refreshRequests, 1);
       },
     );
+
+    test(
+      'undated repeating Wednesday 00:15 shared before-offset survives two save/reopen cycles without Ring On promotion',
+      () {
+        final mondayMorning = DateTime(2026, 12, 7, 10, 0);
+        final cycle1Restore = TimezoneUtils.restoreEditorScheduleFromLocal(
+          storedAlarmDate: Utils.tryParseAlarmDate(''),
+          storedAlarmTime: const TimeOfDay(hour: 23, minute: 45),
+          storedMainAlarmTime: const TimeOfDay(hour: 0, minute: 15),
+          storedMainAlarmDate: Utils.tryParseAlarmDate(''),
+          isSharedAlarmEnabled: true,
+          offsetDuration: 30,
+          isOffsetBefore: true,
+          storedRingOn: false,
+          isTimezoneEnabled: false,
+          targetTimezoneId: '',
+          localTimezoneId: '',
+          now: mondayMorning,
+        );
+        expect(cycle1Restore.isFutureDate, isFalse);
+        expect(cycle1Restore.selectedDate, DateTime(2026, 12, 8));
+
+        final cycle1Persisted =
+            AddOrUpdateAlarmController.resolvePersistedSharedDates(
+          isSharedAlarmEnabled: true,
+          hasRepeatDays: true,
+          sharedRingOn: cycle1Restore.isFutureDate,
+          baseDate: DateTime(2026, 12, 8),
+          effectiveDate: DateTime(2026, 12, 7),
+        );
+        expect(cycle1Persisted.alarmDate, '');
+        expect(cycle1Persisted.mainAlarmDate, '');
+
+        // Second reopen later the same Monday must still preserve undated repeating state.
+        final cycle2Restore = TimezoneUtils.restoreEditorScheduleFromLocal(
+          storedAlarmDate: Utils.tryParseAlarmDate(cycle1Persisted.alarmDate),
+          storedAlarmTime: const TimeOfDay(hour: 23, minute: 45),
+          storedMainAlarmTime: const TimeOfDay(hour: 0, minute: 15),
+          storedMainAlarmDate:
+              Utils.tryParseAlarmDate(cycle1Persisted.mainAlarmDate ?? ''),
+          isSharedAlarmEnabled: true,
+          offsetDuration: 30,
+          isOffsetBefore: true,
+          storedRingOn: false,
+          isTimezoneEnabled: false,
+          targetTimezoneId: '',
+          localTimezoneId: '',
+          now: mondayMorning.add(const Duration(hours: 2)),
+        );
+        expect(cycle2Restore.isFutureDate, isFalse);
+        expect(cycle2Restore.selectedDate, DateTime(2026, 12, 8));
+
+        final cycle2Persisted =
+            AddOrUpdateAlarmController.resolvePersistedSharedDates(
+          isSharedAlarmEnabled: true,
+          hasRepeatDays: true,
+          sharedRingOn: cycle2Restore.isFutureDate,
+          baseDate: DateTime(2026, 12, 8),
+          effectiveDate: DateTime(2026, 12, 7),
+        );
+        expect(cycle2Persisted.alarmDate, '');
+        expect(cycle2Persisted.mainAlarmDate, '');
+
+        // Explicit Tuesday Ring On override remains preserved across save.
+        final explicitRingRestore = TimezoneUtils.restoreEditorScheduleFromLocal(
+          storedAlarmDate: DateTime(2026, 12, 7),
+          storedAlarmTime: const TimeOfDay(hour: 23, minute: 45),
+          storedMainAlarmTime: const TimeOfDay(hour: 0, minute: 15),
+          storedMainAlarmDate: DateTime(2026, 12, 8),
+          isSharedAlarmEnabled: true,
+          offsetDuration: 30,
+          isOffsetBefore: true,
+          storedRingOn: true,
+          isTimezoneEnabled: false,
+          targetTimezoneId: '',
+          localTimezoneId: '',
+          now: mondayMorning,
+        );
+        expect(explicitRingRestore.isFutureDate, isTrue);
+        expect(explicitRingRestore.selectedDate, DateTime(2026, 12, 8));
+
+        final explicitPersisted =
+            AddOrUpdateAlarmController.resolvePersistedSharedDates(
+          isSharedAlarmEnabled: true,
+          hasRepeatDays: true,
+          sharedRingOn: explicitRingRestore.isFutureDate,
+          baseDate: DateTime(2026, 12, 8),
+          effectiveDate: DateTime(2026, 12, 7),
+        );
+        expect(explicitPersisted.alarmDate, '2026-12-07 ');
+        expect(explicitPersisted.mainAlarmDate, '2026-12-08 ');
+      },
+    );
+
+    test(
+      'same-day shared Ring On override restores pending override when member clock already passed',
+      () {
+        // Monday 10:50 base alarm with 60-min before-offset => member rings 09:50.
+        // Reopening at 10:20 before 10:50 must preserve the pending same-day override.
+        final monday1020 = DateTime(2026, 12, 7, 10, 20);
+        final restored = TimezoneUtils.restoreEditorScheduleFromLocal(
+          storedAlarmDate: DateTime(2026, 12, 7),
+          storedAlarmTime: const TimeOfDay(hour: 9, minute: 50),
+          storedMainAlarmTime: const TimeOfDay(hour: 10, minute: 50),
+          storedMainAlarmDate: DateTime(2026, 12, 7),
+          isSharedAlarmEnabled: true,
+          offsetDuration: 60,
+          isOffsetBefore: true,
+          storedRingOn: true,
+          isTimezoneEnabled: false,
+          targetTimezoneId: '',
+          localTimezoneId: '',
+          now: monday1020,
+        );
+        expect(restored.isFutureDate, isTrue);
+        expect(restored.selectedDate, DateTime(2026, 12, 7));
+        expect(restored.selectedTime.hour, 10);
+        expect(restored.selectedTime.minute, 50);
+      },
+    );
+
+    test(
+      'AddOrUpdateAlarmController.resolveInitialTimeForRecord handles malformed alarmTime and seconds format',
+      () {
+        final malformed = AlarmModel.fromMap({
+          'alarmID': 'malformed-init',
+          'alarmTime': 'not-a-time',
+          'mainAlarmTime': 'bad',
+          'targetAlarmTime': '14:35',
+          'isTimezoneEnabled': true,
+          'timezoneId': 'America/New_York',
+        });
+        expect(
+          AddOrUpdateAlarmController.resolveInitialTimeForRecord(malformed),
+          const TimeOfDay(hour: 14, minute: 35),
+        );
+
+        final calendarEventAlarm = AlarmModel.fromMap({
+          'alarmID': 'calendar-seconds',
+          'alarmTime': '15:30:00',
+          'mainAlarmTime': '09:00',
+          'days': List<bool>.filled(7, false),
+          'isEnabled': true,
+          'isSharedAlarmEnabled': false,
+        });
+        expect(
+          AddOrUpdateAlarmController.resolveInitialTimeForRecord(
+            calendarEventAlarm,
+          ),
+          const TimeOfDay(hour: 15, minute: 30),
+        );
+
+        TestWidgetsFlutterBinding.ensureInitialized();
+        const secureStorageChannel = MethodChannel(
+          'plugins.it_nomads.com/flutter_secure_storage',
+        );
+        const prefsChannel = MethodChannel(
+          'plugins.flutter.io/shared_preferences',
+        );
+        const ulticlockChannel = MethodChannel('ulticlock');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(secureStorageChannel, (_) async => null);
+        messenger.setMockMethodCallHandler(
+          prefsChannel,
+          (call) async => call.method == 'getAll' ? <String, dynamic>{} : true,
+        );
+        messenger.setMockMethodCallHandler(ulticlockChannel, (_) async => null);
+        Get.testMode = true;
+        Get.put(GetStorageProvider());
+        Get.put(ThemeController());
+        Get.put<HomeController>(_StubHomeController());
+        Get.put<SettingsController>(_StubSettingsController());
+        try {
+          final controller = AddOrUpdateAlarmController();
+          controller.alarmRecord.value = calendarEventAlarm;
+          controller.applyStoredScheduleRestoration(
+            localTimezoneId: 'UTC',
+            now: DateTime(2026, 12, 8, 8, 0),
+          );
+          expect(controller.selectedTime.value.hour, 15);
+          expect(controller.selectedTime.value.minute, 30);
+        } finally {
+          messenger.setMockMethodCallHandler(secureStorageChannel, null);
+          messenger.setMockMethodCallHandler(prefsChannel, null);
+          messenger.setMockMethodCallHandler(ulticlockChannel, null);
+          Get.reset();
+        }
+      },
+    );
+
+    test(
+      'IsarDb.executeLocalDisableRetry tracks isarCommitted atomically and aborts on mutationGeneration mismatch',
+      () async {
+        // Pre-commit Isar failure must not report isarCommitted == true.
+        final preCommitFail = await IsarDb.executeLocalDisableRetry(
+          repairSqliteOnly: false,
+          prepareIsarDisabled: () async => throw StateError('Isar txn aborted'),
+          disableSqlite: () async => (sqliteCommitted: true, conflicted: false),
+        );
+        expect(preCommitFail.isarCommitted, isFalse);
+        expect(preCommitFail.persisted, isFalse);
+        expect(preCommitFail.conflicted, isFalse);
+
+        // Post-commit SQLite failure preserves isarCommitted == true for retry.
+        final postCommitFail = await IsarDb.executeLocalDisableRetry(
+          repairSqliteOnly: false,
+          prepareIsarDisabled: () async => true,
+          disableSqlite: () async => throw StateError('SQLite locked'),
+        );
+        expect(postCommitFail.isarCommitted, isTrue);
+        expect(postCommitFail.persisted, isFalse);
+        expect(postCommitFail.conflicted, isFalse);
+
+        // Concurrent user mutation bumps generation and aborts retry cleanly.
+        const alarmId = 'local-gen-guard';
+        final capturedGen = IsarDb.bumpLocalMutationGeneration(alarmId);
+        IsarDb.bumpLocalMutationGeneration(alarmId);
+        var touchedIsar = false;
+        var touchedSqlite = false;
+        final staleRetry = await IsarDb.executeLocalDisableRetry(
+          repairSqliteOnly: true,
+          expectedMutationGeneration: capturedGen,
+          currentMutationGeneration: () =>
+              IsarDb.currentLocalMutationGeneration(alarmId),
+          prepareIsarDisabled: () async {
+            touchedIsar = true;
+            return true;
+          },
+          disableSqlite: () async {
+            touchedSqlite = true;
+            return (sqliteCommitted: true, conflicted: false);
+          },
+        );
+        expect(staleRetry.isarCommitted, isFalse);
+        expect(staleRetry.persisted, isFalse);
+        expect(staleRetry.conflicted, isTrue);
+        expect(touchedIsar, isFalse);
+        expect(touchedSqlite, isFalse);
+      },
+    );
+
+    test(
+      'HomeController forwards scheduleVersion and guards pending local ignore clear and stale cache clear',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        const ulticlockChannel = MethodChannel('ulticlock');
+        const secureStorageChannel = MethodChannel(
+          'plugins.it_nomads.com/flutter_secure_storage',
+        );
+        const prefsChannel = MethodChannel(
+          'plugins.flutter.io/shared_preferences',
+        );
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        final resyncCalls = <Map<dynamic, dynamic>>[];
+        final scheduleCalls = <Map<dynamic, dynamic>>[];
+        final clearCalls = <Map<dynamic, dynamic>>[];
+        messenger.setMockMethodCallHandler(secureStorageChannel, (_) async => null);
+        messenger.setMockMethodCallHandler(
+          prefsChannel,
+          (call) async => call.method == 'getAll' ? <String, dynamic>{} : true,
+        );
+        messenger.setMockMethodCallHandler(ulticlockChannel, (call) async {
+          if (call.method == 'hasPendingNativeSharedResync') {
+            resyncCalls.add(Map<dynamic, dynamic>.from(call.arguments as Map));
+            return {'needsResync': false, 'hasNewerNativeSchedule': false};
+          }
+          if (call.method == 'scheduleAlarm') {
+            scheduleCalls.add(Map<dynamic, dynamic>.from(call.arguments as Map));
+            return {'status': 'scheduled'};
+          }
+          if (call.method == 'clearSharedAlarmCache') {
+            clearCalls.add(Map<dynamic, dynamic>.from(call.arguments as Map));
+            return true;
+          }
+          return null;
+        });
+
+        Get.testMode = true;
+        Get.put<GetStorageProvider>(_TestGetStorageProvider());
+        Get.put<ThemeController>(_TestThemeController());
+        try {
+          final futureDt = DateTime.now().add(const Duration(minutes: 30));
+          final hh = futureDt.hour.toString().padLeft(2, '0');
+          final mm = futureDt.minute.toString().padLeft(2, '0');
+          final sharedAlarm = AlarmModel.fromMap({
+            'alarmID': 'local-shared-1',
+            'firestoreId': 'fs-shared-ver-1',
+            'alarmTime': '$hh:$mm',
+            'mainAlarmTime': '$hh:$mm',
+            'minutesSinceMidnight': futureDt.hour * 60 + futureDt.minute,
+            'days': List<bool>.filled(7, false),
+            'alarmDate':
+                '${futureDt.year}-${futureDt.month.toString().padLeft(2, '0')}-${futureDt.day.toString().padLeft(2, '0')}',
+            'ringOn': true,
+            'mainRingOn': true,
+            'isEnabled': true,
+            'isSharedAlarmEnabled': true,
+            'scheduleVersion': 7,
+          });
+
+          final cacheArgs = HomeController.buildSharedCacheArguments(
+            sharedAlarm,
+            1800000,
+          );
+          expect(cacheArgs['scheduleVersion'], 7);
+
+          final home = HomeController();
+          await home.scheduleAlarmIfNeeded(
+            sharedAlarm,
+            true,
+            authoritativeFetchFcmArmGen: 2,
+            authoritativeFetchGeneration: 5,
+          );
+          expect(resyncCalls, hasLength(1));
+          expect(resyncCalls.single['scheduleVersion'], 7);
+          expect(scheduleCalls, hasLength(1));
+          expect(scheduleCalls.single['scheduleVersion'], 7);
+
+          await home.clearSharedAlarmCache(
+            alarmId: 'fs-shared-ver-1',
+            expectedCacheGeneration: 3,
+            authoritativeFetchGeneration: 5,
+            expectedScheduleVersion: 7,
+          );
+          expect(clearCalls, hasLength(1));
+          expect(clearCalls.single['expectedScheduleVersion'], 7);
+          expect(clearCalls.single['expectedCacheGeneration'], 3);
+          expect(clearCalls.single['authoritativeFetchGeneration'], 5);
+
+          // Pending ignore clear must keep exclusion if alarm was edited meanwhile.
+          final originalLocal = _buildAlarm(
+            id: 'local-edit-race',
+            hour: 7,
+            minute: 30,
+            days: List<bool>.filled(7, false),
+          );
+          final editedLocal = _buildAlarm(
+            id: 'local-edit-race',
+            hour: 8,
+            minute: 15,
+            days: List<bool>.filled(7, false),
+          );
+          home.markPendingIgnoredLocalAlarm(editedLocal);
+          expect(
+            home.clearPendingIgnoredLocalAlarmIfMatching(originalLocal),
+            isFalse,
+          );
+          expect(home.isIgnoredLocalAlarmBlocked(editedLocal), isTrue);
+          expect(
+            home.clearPendingIgnoredLocalAlarmIfMatching(editedLocal),
+            isTrue,
+          );
+          expect(home.isIgnoredLocalAlarmBlocked(editedLocal), isFalse);
+        } finally {
+          messenger.setMockMethodCallHandler(ulticlockChannel, null);
+          messenger.setMockMethodCallHandler(prefsChannel, null);
+          messenger.setMockMethodCallHandler(secureStorageChannel, null);
+          Get.reset();
+        }
+      },
+    );
+
+    test(
+      'NotificationsController handles thrown scheduleAlarm failures and retries removeItem without double acceptance',
+      () async {
+        final sharedAlarm = AlarmModel.fromMap({
+          'firestoreId': 'shared-accept-err',
+          'alarmID': 'local-accept-err',
+          'ownerId': 'owner-1',
+          'ownerName': 'Owner',
+          'alarmTime': '09:00',
+          'mainAlarmTime': '09:00',
+          'minutesSinceMidnight': 540,
+          'days': List<bool>.filled(7, false),
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+        });
+        var cacheUpdates = 0;
+        var trackingUpdates = 0;
+        var refreshRequests = 0;
+
+        final failedResult = await NotificationsController.scheduleAlarmWithChannel(
+          alarm: sharedAlarm,
+          intervalToAlarm: 60000,
+          nextOccurrence: DateTime(2026, 12, 8, 9, 0),
+          invokeScheduleAlarm: (_) async => throw PlatformException(
+            code: 'SCHEDULE_FAILED',
+            message: 'Exact alarm permission denied',
+          ),
+          updateCache: (_, __, ___) async {
+            cacheUpdates++;
+          },
+          updateTracking: ({
+            required String alarmId,
+            required TimeOfDay alarmTime,
+            required DateTime occurrence,
+          }) {
+            trackingUpdates++;
+          },
+          requestRefresh: () async {
+            refreshRequests++;
+          },
+        );
+        expect(failedResult.scheduled, isFalse);
+        expect(failedResult.staleDiscarded, isFalse);
+        expect(cacheUpdates, 0);
+        expect(trackingUpdates, 0);
+        expect(refreshRequests, 1);
+
+        TestWidgetsFlutterBinding.ensureInitialized();
+        const secureStorageChannel = MethodChannel(
+          'plugins.it_nomads.com/flutter_secure_storage',
+        );
+        const prefsChannel = MethodChannel(
+          'plugins.flutter.io/shared_preferences',
+        );
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(secureStorageChannel, (_) async => null);
+        messenger.setMockMethodCallHandler(
+          prefsChannel,
+          (call) async => call.method == 'getAll' ? <String, dynamic>{} : true,
+        );
+        Get.testMode = true;
+        Get.put<GetStorageProvider>(_TestGetStorageProvider());
+        Get.put<ThemeController>(_TestThemeController());
+        Get.put<HomeController>(_StubHomeController());
+        try {
+          final notifController = NotificationsController();
+          final notification = <String, dynamic>{
+            'owner': 'owner-1',
+            'type': 'alarm',
+            'AlarmName': 'Morning',
+          };
+          var acceptCalls = 0;
+          var removeCalls = 0;
+
+          final firstAttempt =
+              await notifController.acceptOrRetryRemoveInvitation(
+            notification: notification,
+            isAlarm: true,
+            acceptAlarmFn: (_, __) async {
+              acceptCalls++;
+              return const (
+                accepted: true,
+                scheduled: true,
+                staleDiscarded: false,
+                blockedNewerNative: false,
+                scheduleError: null,
+              );
+            },
+            removeItemFn: (_) async {
+              removeCalls++;
+              throw StateError('Transient Firestore remove failure');
+            },
+          );
+          expect(firstAttempt.accepted, isTrue);
+          expect(firstAttempt.alarmScheduled, isTrue);
+          expect(firstAttempt.removed, isFalse);
+          expect(firstAttempt.removeError, isNotNull);
+          expect(acceptCalls, 1);
+          expect(removeCalls, 1);
+
+          final retryAttempt =
+              await notifController.acceptOrRetryRemoveInvitation(
+            notification: notification,
+            isAlarm: true,
+            acceptAlarmFn: (_, __) async {
+              acceptCalls++;
+              return const (
+                accepted: true,
+                scheduled: true,
+                staleDiscarded: false,
+                blockedNewerNative: false,
+                scheduleError: null,
+              );
+            },
+            removeItemFn: (_) async {
+              removeCalls++;
+            },
+          );
+          expect(retryAttempt.accepted, isTrue);
+          expect(retryAttempt.alarmScheduled, isTrue);
+          expect(retryAttempt.removed, isTrue);
+          expect(retryAttempt.removeError, isNull);
+          expect(acceptCalls, 1);
+          expect(removeCalls, 2);
+        } finally {
+          messenger.setMockMethodCallHandler(secureStorageChannel, null);
+          messenger.setMockMethodCallHandler(prefsChannel, null);
+          Get.reset();
+        }
+      },
+    );
   });
 }
 

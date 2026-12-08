@@ -32,16 +32,25 @@ export const rescheduleAlarm = onCall(async (request, context) => {
     const changedUserName = changedUserData?.fullName || "Someone";
 
     const updatedMainAlarmTime = alarmData.alarmTime || alarmData.mainAlarmTime;
-    const baseDays = Array.isArray(alarmData.days) && alarmData.days.length === 7 ?
-      `${alarmData.days[6] ? "1" : "0"}` +
-      alarmData.days.slice(0, 6).map((d) => (d ? "1" : "0")).join("") :
-      "0000000";
-    const baseAlarmDate = String(alarmData.mainAlarmDate ?? alarmData.alarmDate ?? "").trim();
+    const baseDays =
+      Array.isArray(alarmData.days) && alarmData.days.length === 7 ?
+        `${alarmData.days[6] ? "1" : "0"}` +
+        alarmData.days.slice(0, 6).map((d) => (d ? "1" : "0")).join("") :
+        "0000000";
+    const rawBaseDate =
+      alarmData.mainAlarmDate ?? alarmData.alarmDate ?? "";
+    const baseAlarmDate = String(rawBaseDate).trim();
     const baseRingOn = (alarmData.mainRingOn ?? alarmData.ringOn) ? "1" : "0";
     const isTimezoneEnabled = alarmData.isTimezoneEnabled ? "1" : "0";
     const timezoneId = String(alarmData.timezoneId ?? "");
     const targetAlarmTime = String(alarmData.targetAlarmTime ?? "");
     const targetAlarmDate = String(alarmData.targetAlarmDate ?? "");
+    const scheduleVersion =
+      typeof alarmData.scheduleVersion === "number" &&
+      Number.isFinite(alarmData.scheduleVersion) &&
+      alarmData.scheduleVersion > 0 ?
+        String(Math.trunc(alarmData.scheduleVersion)) :
+        "";
     logger.info(`🕐 Using updated main alarm time: ${updatedMainAlarmTime}`);
 
     const messages = [];
@@ -85,6 +94,7 @@ export const rescheduleAlarm = onCall(async (request, context) => {
         mainAlarmTime: String(updatedMainAlarmTime || ""),
         offsetMinutes: offsetMinutesStr,
         isOffsetBefore: isOffsetBeforeStr,
+        ...(scheduleVersion ? {scheduleVersion} : {}),
       };
 
       logger.info(`👤 User ${userId}: Main time ${updatedMainAlarmTime} → ` +

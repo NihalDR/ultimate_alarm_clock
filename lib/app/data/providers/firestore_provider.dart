@@ -102,10 +102,15 @@ class FirestoreDb {
     
     if (alarmRecord.isSharedAlarmEnabled) {
       // Create shared alarm in Firestore
+      final payload = AlarmModel.toMap(alarmRecord);
+      payload['scheduleVersion'] = 1;
       await _firebaseFirestore
           .collection('sharedAlarms')
-          .add(AlarmModel.toMap(alarmRecord))
-          .then((value) => alarmRecord.firestoreId = value.id);
+          .add(payload)
+          .then((value) {
+        alarmRecord.firestoreId = value.id;
+        alarmRecord.scheduleVersion = 1;
+      });
       debugPrint('✅ Created shared alarm in Firestore: ${alarmRecord.firestoreId}');
       
       // Detailed shared alarm creation log (NORMAL - always visible) 
@@ -384,6 +389,8 @@ class FirestoreDb {
     liveMap.putIfAbsent('alarmID', () => alarmRecord.alarmID);
     final liveAlarm = AlarmModel.fromMap(liveMap);
     final canonicalTarget = AlarmModel.fromMap(payload);
+    final nextVersion = (liveAlarm.scheduleVersion ?? 0) + 1;
+    payload['scheduleVersion'] = nextVersion;
 
     final scheduleChanged =
         Utils.scheduleRevisionKey(liveAlarm, includeMemberOffsets: false) !=
@@ -642,6 +649,11 @@ class FirestoreDb {
             liveData: snapshot.data(),
             alarmRecord: alarmRecord,
           );
+          final resolvedNextVersion = payload['scheduleVersion'] as int?;
+          if (resolvedNextVersion != null && resolvedNextVersion > 0) {
+            alarmRecord.scheduleVersion = resolvedNextVersion;
+          }
+          payload['scheduleVersion'] = FieldValue.increment(1);
           transaction.update(docRef, payload);
         });
 

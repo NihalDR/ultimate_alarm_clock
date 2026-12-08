@@ -1038,6 +1038,17 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                       controller.syncUserOffsetDetails(
                                         persistence.effectiveDateTime,
                                       );
+                                      final persistedDates =
+                                          AddOrUpdateAlarmController
+                                              .resolvePersistedSharedDates(
+                                        isSharedAlarmEnabled: controller
+                                            .isSharedAlarmEnabled.value,
+                                        hasRepeatDays: controller.repeatDays
+                                            .any((day) => day),
+                                        sharedRingOn: sharedRingOn,
+                                        baseDate: persistence.baseDate,
+                                        effectiveDate: persistence.date,
+                                      );
                                       AlarmModel alarmRecord = AlarmModel(
                                         deleteAfterGoesOff: controller
                                             .deleteAfterGoesOff.value,
@@ -1126,21 +1137,9 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                             .customRingtoneName.value,
                                         activityMonitor: controller
                                             .isActivityMonitorenabled.value,
-                                        alarmDate: (controller
-                                                    .isSharedAlarmEnabled.value &&
-                                                !sharedRingOn)
-                                            ? persistence.baseDate
-                                                .toString()
-                                                .substring(0, 11)
-                                            : persistence.date
-                                                .toString()
-                                                .substring(0, 11),
-                                        mainAlarmDate: controller
-                                                .isSharedAlarmEnabled.value
-                                            ? persistence.baseDate
-                                                .toString()
-                                                .substring(0, 11)
-                                            : null,
+                                        alarmDate: persistedDates.alarmDate,
+                                        mainAlarmDate:
+                                            persistedDates.mainAlarmDate,
                                         mainRingOn: controller
                                                 .isSharedAlarmEnabled.value
                                             ? sharedRingOn

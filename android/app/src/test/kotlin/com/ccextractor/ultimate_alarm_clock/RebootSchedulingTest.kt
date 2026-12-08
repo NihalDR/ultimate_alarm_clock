@@ -1,5 +1,13 @@
 package com.ccextractor.ultimate_alarm_clock
 
+import com.ccextractor.ultimate_alarm_clock.AlarmModel
+import com.ccextractor.ultimate_alarm_clock.BootReceiver
+import com.ccextractor.ultimate_alarm_clock.Current
+import com.ccextractor.ultimate_alarm_clock.LocationHelper
+import com.ccextractor.ultimate_alarm_clock.SmartControlCombinationService
+import com.ccextractor.ultimate_alarm_clock.WeatherFetcherService
+import com.ccextractor.ultimate_alarm_clock.WeatherModel
+import com.ccextractor.ultimate_alarm_clock.computeLocalAlarmIntervalMillis
 import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1391,8 +1399,8 @@ class RebootSchedulingTest {
                 inMemoryAlarmId = "",
                 inMemoryAlarmType = "",
                 inMemoryTriggerAtMs = -1L,
-                fcmArmedAtMs = 2_000L,
-                authoritativeServerFetchStartedAtMs = 2_000L
+                fcmArmGeneration = 2L,
+                authoritativeFetchFcmArmGen = 1L
             )
         )
         assertEquals(
@@ -1409,8 +1417,8 @@ class RebootSchedulingTest {
                 inMemoryAlarmId = "",
                 inMemoryAlarmType = "",
                 inMemoryTriggerAtMs = -1L,
-                fcmArmedAtMs = 2_000L,
-                authoritativeServerFetchStartedAtMs = 2_500L
+                fcmArmGeneration = 2L,
+                authoritativeFetchFcmArmGen = 2L
             )
         )
     }
@@ -1478,5 +1486,557 @@ class RebootSchedulingTest {
             currentWeather = "rainy"
         )
         assertFalse(cancelRainy.shouldRing)
+    }
+
+    @Test
+    fun executeAlarmRegistrationIsolatesPostRegistrationActionFromDiagnosticsFailure() {
+        var actionCalled = false
+        var diagnosticCalled = false
+        assertTrue(
+            AlarmUtils.executeAlarmRegistration(
+                register = { },
+                onRegisteredAction = { actionCalled = true },
+                onRegisteredDiagnostic = {
+                    diagnosticCalled = true
+                    throw RuntimeException("SQLite log error")
+                }
+            )
+        )
+        assertTrue(actionCalled)
+        assertTrue(diagnosticCalled)
+
+        var diagnosticAfterActionFailure = false
+        assertTrue(
+            AlarmUtils.executeAlarmRegistration(
+                register = { },
+                onRegisteredAction = { throw IllegalStateException("activity monitor failed") },
+                onRegisteredDiagnostic = { diagnosticAfterActionFailure = true }
+            )
+        )
+        assertTrue(diagnosticAfterActionFailure)
+    }
+
+    @Test
+    fun sameTriggerScheduleVersionAndGenerationProtectFcmRevisionAcrossMetadataChanges() {
+        val monThuKey = AlarmUtils.canonicalScheduleMetadataKey(
+            days = "0100100",
+            alarmDate = "",
+            ringOn = 0,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            mainAlarmTime = "08:00",
+            offsetMinutes = 0,
+            isOffsetBefore = true
+        )
+        val thuOnlyKey = AlarmUtils.canonicalScheduleMetadataKey(
+            days = "0000100",
+            alarmDate = "",
+            ringOn = 0,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            mainAlarmTime = "08:00",
+            offsetMinutes = 0,
+            isOffsetBefore = true
+        )
+
+        // Same triggerAtMs (both next Mon/Thu and Thu-only could fall on Thu 08:00),
+        // stale scheduleVersion or differing weekday mask must be blocked.
+        assertEquals(
+            AlarmUtils.CacheUpdateAuthorization.BLOCKED_FCM_PROTECTED,
+            AlarmUtils.evaluateCacheUpdateAuthorization(
+                previousActive = true,
+                previousId = "shared-a",
+                previousTriggerAtMs = 500_000L,
+                previousSyncState = AlarmUtils.SYNC_STATE_FCM_ARMED,
+                fcmRescheduledFlag = true,
+                hasNativeTimer = true,
+                incomingId = "shared-a",
+                incomingTriggerAtMs = 500_000L,
+                previousScheduleVersion = 2L,
+                incomingScheduleVersion = 1L,
+                previousHasScheduleMetadata = true,
+                previousScheduleMetadataKey = thuOnlyKey,
+                incomingScheduleMetadataKey = monThuKey
+            )
+        )
+        assertEquals(
+            AlarmUtils.CacheUpdateAuthorization.BLOCKED_FCM_PROTECTED,
+            AlarmUtils.evaluateCacheUpdateAuthorization(
+                previousActive = true,
+                previousId = "shared-a",
+                previousTriggerAtMs = 500_000L,
+                previousSyncState = AlarmUtils.SYNC_STATE_FCM_ARMED,
+                fcmRescheduledFlag = true,
+                hasNativeTimer = true,
+                incomingId = "shared-a",
+                incomingTriggerAtMs = 500_000L,
+                previousScheduleVersion = 2L,
+                incomingScheduleVersion = null,
+                previousHasScheduleMetadata = true,
+                previousScheduleMetadataKey = thuOnlyKey,
+                incomingScheduleMetadataKey = thuOnlyKey
+            )
+        )
+        assertEquals(
+            AlarmUtils.CacheUpdateAuthorization.BLOCKED_FCM_PROTECTED,
+            AlarmUtils.evaluateCacheUpdateAuthorization(
+                previousActive = true,
+                previousId = "shared-a",
+                previousTriggerAtMs = 500_000L,
+                previousSyncState = AlarmUtils.SYNC_STATE_FCM_ARMED,
+                fcmRescheduledFlag = true,
+                hasNativeTimer = true,
+                incomingId = "shared-a",
+                incomingTriggerAtMs = 500_000L,
+                previousScheduleVersion = 2L,
+                incomingScheduleVersion = 2L,
+                previousHasScheduleMetadata = true,
+                previousScheduleMetadataKey = thuOnlyKey,
+                incomingScheduleMetadataKey = monThuKey
+            )
+        )
+        assertEquals(
+            AlarmUtils.CacheUpdateAuthorization.ALLOW_METADATA_ENRICH_KEEP_FCM,
+            AlarmUtils.evaluateCacheUpdateAuthorization(
+                previousActive = true,
+                previousId = "shared-a",
+                previousTriggerAtMs = 500_000L,
+                previousSyncState = AlarmUtils.SYNC_STATE_FCM_ARMED,
+                fcmRescheduledFlag = true,
+                hasNativeTimer = true,
+                incomingId = "shared-a",
+                incomingTriggerAtMs = 500_000L,
+                previousScheduleVersion = 2L,
+                incomingScheduleVersion = 2L,
+                previousHasScheduleMetadata = true,
+                previousScheduleMetadataKey = thuOnlyKey,
+                incomingScheduleMetadataKey = thuOnlyKey
+            )
+        )
+
+        // computeNativeSharedResyncStatus must also protect same-trigger FCM-armed revision.
+        assertEquals(
+            AlarmUtils.NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE,
+            AlarmUtils.computeNativeSharedResyncStatus(
+                syncState = AlarmUtils.SYNC_STATE_FCM_ARMED,
+                fcmRescheduledFlag = true,
+                hasActiveCache = true,
+                cachedAlarmId = "shared-a",
+                cachedTriggerAtMs = 500_000L,
+                expectedAlarmId = "shared-a",
+                expectedTriggerAtMs = 500_000L,
+                hasNativeTimer = true,
+                inMemoryAlarmId = "",
+                inMemoryAlarmType = "",
+                inMemoryTriggerAtMs = -1L,
+                fcmArmGeneration = 2L,
+                authoritativeFetchFcmArmGen = 2L,
+                cachedScheduleVersion = 2L,
+                incomingScheduleVersion = 1L
+            )
+        )
+        assertEquals(
+            AlarmUtils.NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE,
+            AlarmUtils.computeNativeSharedResyncStatus(
+                syncState = AlarmUtils.SYNC_STATE_FCM_ARMED,
+                fcmRescheduledFlag = true,
+                hasActiveCache = true,
+                cachedAlarmId = "shared-a",
+                cachedTriggerAtMs = 500_000L,
+                expectedAlarmId = "shared-a",
+                expectedTriggerAtMs = 500_000L,
+                hasNativeTimer = true,
+                inMemoryAlarmId = "",
+                inMemoryAlarmType = "",
+                inMemoryTriggerAtMs = -1L,
+                fcmArmGeneration = 2L,
+                authoritativeFetchFcmArmGen = 1L,
+                cachedScheduleVersion = 2L,
+                incomingScheduleVersion = null
+            )
+        )
+        assertEquals(
+            AlarmUtils.NativeSharedSyncStatus.NEEDS_FULL_RESYNC,
+            AlarmUtils.computeNativeSharedResyncStatus(
+                syncState = AlarmUtils.SYNC_STATE_FCM_ARMED,
+                fcmRescheduledFlag = true,
+                hasActiveCache = true,
+                cachedAlarmId = "shared-a",
+                cachedTriggerAtMs = 500_000L,
+                expectedAlarmId = "shared-a",
+                expectedTriggerAtMs = 500_000L,
+                hasNativeTimer = true,
+                inMemoryAlarmId = "",
+                inMemoryAlarmType = "",
+                inMemoryTriggerAtMs = -1L,
+                fcmArmGeneration = 2L,
+                authoritativeFetchFcmArmGen = 1L,
+                cachedScheduleVersion = 2L,
+                incomingScheduleVersion = 3L
+            )
+        )
+    }
+
+    @Test
+    fun overlappingFetchWatermarksAndClearGenerationBlockStaleCommits() {
+        assertEquals(
+            AlarmUtils.NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE,
+            AlarmUtils.computeNativeSharedResyncStatus(
+                syncState = AlarmUtils.SYNC_STATE_NONE,
+                fcmRescheduledFlag = false,
+                hasActiveCache = true,
+                cachedAlarmId = "shared-a",
+                cachedTriggerAtMs = 500_000L,
+                expectedAlarmId = "shared-a",
+                expectedTriggerAtMs = 450_000L,
+                hasNativeTimer = true,
+                inMemoryAlarmId = "shared-a",
+                inMemoryAlarmType = "shared",
+                inMemoryTriggerAtMs = 500_000L,
+                armedFetchWatermarkForAlarm = 5L,
+                activeArmedFetchGen = 3L,
+                authoritativeFetchGeneration = 4L
+            )
+        )
+        assertEquals(
+            AlarmUtils.NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE,
+            AlarmUtils.computeNativeSharedResyncStatus(
+                syncState = AlarmUtils.SYNC_STATE_NONE,
+                fcmRescheduledFlag = false,
+                hasActiveCache = true,
+                cachedAlarmId = "shared-b",
+                cachedTriggerAtMs = 500_000L,
+                expectedAlarmId = "shared-a",
+                expectedTriggerAtMs = 450_000L,
+                hasNativeTimer = true,
+                inMemoryAlarmId = "shared-b",
+                inMemoryAlarmType = "shared",
+                inMemoryTriggerAtMs = 500_000L,
+                armedFetchWatermarkForAlarm = null,
+                activeArmedFetchGen = 5L,
+                authoritativeFetchGeneration = 4L
+            )
+        )
+        assertEquals(
+            AlarmUtils.NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE,
+            AlarmUtils.computeNativeSharedResyncStatus(
+                syncState = AlarmUtils.SYNC_STATE_NONE,
+                fcmRescheduledFlag = false,
+                hasActiveCache = false,
+                cachedAlarmId = "",
+                cachedTriggerAtMs = -1L,
+                expectedAlarmId = "shared-a",
+                expectedTriggerAtMs = 450_000L,
+                hasNativeTimer = false,
+                inMemoryAlarmId = "",
+                inMemoryAlarmType = "",
+                inMemoryTriggerAtMs = -1L,
+                lastClearFetchGen = 6L,
+                authoritativeFetchGeneration = 5L
+            )
+        )
+    }
+
+    @Test
+    fun fcmPushRevisionGateEnforcesVersionOrderingAndDuplicateSkip() {
+        assertEquals(
+            AlarmUtils.FcmRevisionDecision.NEEDS_SERVER_REFRESH,
+            AlarmUtils.evaluateFcmPushRevisionGate(
+                hasAuthoritativeSchedule = true,
+                payloadScheduleVersion = null,
+                cachedScheduleVersion = 2L,
+                hasNativeTimer = true,
+                syncState = AlarmUtils.SYNC_STATE_FCM_ARMED
+            )
+        )
+        assertEquals(
+            AlarmUtils.FcmRevisionDecision.REJECT_STALE,
+            AlarmUtils.evaluateFcmPushRevisionGate(
+                hasAuthoritativeSchedule = true,
+                payloadScheduleVersion = 1L,
+                cachedScheduleVersion = 2L,
+                hasNativeTimer = true,
+                syncState = AlarmUtils.SYNC_STATE_FCM_ARMED
+            )
+        )
+        assertEquals(
+            AlarmUtils.FcmRevisionDecision.SKIP_ALREADY_APPLIED,
+            AlarmUtils.evaluateFcmPushRevisionGate(
+                hasAuthoritativeSchedule = true,
+                payloadScheduleVersion = 2L,
+                cachedScheduleVersion = 2L,
+                hasNativeTimer = true,
+                syncState = AlarmUtils.SYNC_STATE_FCM_ARMED
+            )
+        )
+        assertEquals(
+            AlarmUtils.FcmRevisionDecision.PROCEED_AUTHORITATIVE,
+            AlarmUtils.evaluateFcmPushRevisionGate(
+                hasAuthoritativeSchedule = true,
+                payloadScheduleVersion = 2L,
+                cachedScheduleVersion = 2L,
+                hasNativeTimer = false,
+                syncState = AlarmUtils.SYNC_STATE_FCM_ARMED
+            )
+        )
+        assertEquals(
+            AlarmUtils.FcmRevisionDecision.PROCEED_AUTHORITATIVE,
+            AlarmUtils.evaluateFcmPushRevisionGate(
+                hasAuthoritativeSchedule = true,
+                payloadScheduleVersion = 2L,
+                cachedScheduleVersion = 2L,
+                hasNativeTimer = true,
+                syncState = AlarmUtils.SYNC_STATE_NEEDS_FULL_REFRESH
+            )
+        )
+        assertEquals(
+            AlarmUtils.FcmRevisionDecision.NEEDS_SERVER_REFRESH,
+            AlarmUtils.evaluateFcmPushRevisionGate(
+                hasAuthoritativeSchedule = false,
+                payloadScheduleVersion = 3L,
+                cachedScheduleVersion = 2L,
+                hasNativeTimer = true,
+                syncState = AlarmUtils.SYNC_STATE_FCM_ARMED
+            )
+        )
+    }
+
+    @Test
+    fun bootSnapshotAndCacheClearEnforceGenerationAndVersionGuards() {
+        val initial = BootReceiver.Companion.SharedBootSnapshot(
+            hasActive = true,
+            alarmTime = "08:00",
+            alarmId = "shared-a",
+            triggerAtMs = 500_000L,
+            fcmRescheduled = false,
+            syncState = AlarmUtils.SYNC_STATE_NONE,
+            cacheGeneration = 4L
+        )
+        assertTrue(BootReceiver.isSnapshotUnchanged(initial, initial.copy()))
+        assertFalse(BootReceiver.isSnapshotUnchanged(initial, initial.copy(cacheGeneration = 5L)))
+
+        val prefs = InMemorySharedPreferences()
+        prefs.edit()
+            .putBoolean("flutter.has_active_shared_alarm", true)
+            .putString("flutter.shared_alarm_id", "shared-a")
+            .putString("flutter.shared_alarm_time", "08:00")
+            .putLong(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS, 500_000L)
+            .putLong(AlarmUtils.PREF_SHARED_ALARM_CACHE_GENERATION, 4L)
+            .putLong(AlarmUtils.PREF_SHARED_ALARM_FCM_ARM_GENERATION, 2L)
+            .putLong(AlarmUtils.PREF_SHARED_ALARM_SCHEDULE_REVISION, 3L)
+            .putString(AlarmUtils.PREF_SHARED_ALARM_NATIVE_SYNC_STATE, AlarmUtils.SYNC_STATE_FCM_ARMED)
+            .putBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, true)
+            .apply()
+
+        val sameTriggerStaleEval = AlarmUtils.evaluateNativeSharedResync(
+            sharedPreferences = prefs,
+            expectedAlarmId = "shared-a",
+            expectedTriggerAtMs = 500_000L,
+            hasNativeTimer = true,
+            authoritativeFetchFcmArmGen = 2L,
+            incomingScheduleVersion = 2L
+        )
+        assertEquals(AlarmUtils.NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE, sameTriggerStaleEval.status)
+
+        assertFalse(
+            AlarmUtils.clearSharedAlarmCacheKeysFromPrefs(
+                sharedPreferences = prefs,
+                expectedAlarmId = "shared-a",
+                expectedCacheGeneration = 3L
+            )
+        )
+        assertFalse(
+            AlarmUtils.clearSharedAlarmCacheKeysFromPrefs(
+                sharedPreferences = prefs,
+                expectedAlarmId = "shared-a",
+                expectedScheduleVersion = 2L
+            )
+        )
+        assertTrue(prefs.getBoolean("flutter.has_active_shared_alarm", false))
+
+        assertTrue(
+            AlarmUtils.clearSharedAlarmCacheKeysFromPrefs(
+                sharedPreferences = prefs,
+                expectedAlarmId = "shared-a",
+                expectedCacheGeneration = 4L,
+                expectedScheduleVersion = 3L
+            )
+        )
+        assertFalse(prefs.getBoolean("flutter.has_active_shared_alarm", true))
+        assertEquals(5L, prefs.getLong(AlarmUtils.PREF_SHARED_ALARM_CACHE_GENERATION, 0L))
+    }
+
+    @Test
+    fun locationHelperProviderWaitTrackerReleasesEarlyOnFixOrWhenAllProvidersTerminate() {
+        var releaseCount = 0
+        val earlyFixTracker = LocationHelper.Companion.ProviderWaitTracker(2) { releaseCount += 1 }
+        assertTrue(earlyFixTracker.hasPendingWithoutResult())
+        val fix = LocationHelper.LocationFix(
+            latitude = 37.77,
+            longitude = -122.41,
+            timeMs = 1_000_000L,
+            elapsedRealtimeNanos = 50_000_000_000L,
+            accuracyMeters = 10f
+        )
+        earlyFixTracker.onFreshFix(fix)
+        assertEquals(1, releaseCount)
+        assertFalse(earlyFixTracker.hasPendingWithoutResult())
+        assertEquals(37.77, earlyFixTracker.bestResult()?.latitude ?: 0.0, 0.0001)
+        earlyFixTracker.onProviderTerminated()
+        assertEquals(1, releaseCount)
+
+        var emptyReleaseCount = 0
+        val noFixTracker = LocationHelper.Companion.ProviderWaitTracker(2) { emptyReleaseCount += 1 }
+        noFixTracker.onProviderTerminated()
+        assertEquals(0, emptyReleaseCount)
+        assertTrue(noFixTracker.hasPendingWithoutResult())
+        noFixTracker.onProviderTerminated()
+        assertEquals(1, emptyReleaseCount)
+        assertFalse(noFixTracker.hasPendingWithoutResult())
+        assertNull(noFixTracker.bestResult())
+    }
+
+    @Test
+    fun smartControlWeatherResponseValidationRejectsNullFieldsAndAcceptsZeros() {
+        val nullModelEval = SmartControlCombinationService.evaluateWeatherResponse(
+            weatherModel = null,
+            weatherConditionType = 2,
+            weatherTypesRaw = "[0]"
+        )
+        assertFalse(nullModelEval.isRealResult)
+        assertTrue(nullModelEval.shouldRing)
+
+        val partialEval = SmartControlCombinationService.evaluateWeatherResponse(
+            weatherModel = WeatherModel(
+                current = Current(rain = null, cloudCover = 10, windSpeed10m = 5.0)
+            ),
+            weatherConditionType = 2,
+            weatherTypesRaw = "[0]"
+        )
+        assertFalse(partialEval.isRealResult)
+        assertTrue(partialEval.shouldRing)
+
+        val sunnyZeroEval = SmartControlCombinationService.evaluateWeatherResponse(
+            weatherModel = WeatherModel(
+                current = Current(rain = 0.0, cloudCover = 0, windSpeed10m = 0.0)
+            ),
+            weatherConditionType = 2,
+            weatherTypesRaw = "[0]"
+        )
+        assertTrue(sunnyZeroEval.isRealResult)
+        assertFalse(sunnyZeroEval.shouldRing)
+    }
+
+    @Test
+    fun weatherServiceRequestCoordinatorAndBoundedIgnoreRetryBehaveDeterministically() {
+        val stoppedIds = mutableListOf<Int>()
+        val coordinator = WeatherFetcherService.Companion.MainThreadRequestCoordinator { stoppedIds.add(it) }
+        coordinator.registerStart(1)
+        coordinator.registerStart(2)
+        assertNull(coordinator.finish(2))
+        assertTrue(coordinator.hasPending())
+        assertEquals(2, coordinator.finish(1))
+        assertFalse(coordinator.hasPending())
+        assertEquals(listOf(2), stoppedIds)
+
+        val scheduledAttempts = mutableListOf<Int>()
+        var attempts = 0
+        assertFalse(
+            WeatherFetcherService.persistIgnoredWithBoundedRetry(
+                maxAttempts = 3,
+                persistAttempt = {
+                    attempts += 1
+                    false
+                },
+                scheduleNextAttempt = { nextAttempt ->
+                    scheduledAttempts.add(nextAttempt)
+                    assertFalse(
+                        WeatherFetcherService.persistIgnoredWithBoundedRetry(
+                            attempt = nextAttempt,
+                            maxAttempts = 3,
+                            persistAttempt = {
+                                attempts += 1
+                                false
+                            },
+                            scheduleNextAttempt = { deeperAttempt ->
+                                scheduledAttempts.add(deeperAttempt)
+                                assertFalse(
+                                    WeatherFetcherService.persistIgnoredWithBoundedRetry(
+                                        attempt = deeperAttempt,
+                                        maxAttempts = 3,
+                                        persistAttempt = {
+                                            attempts += 1
+                                            false
+                                        },
+                                        scheduleNextAttempt = {
+                                            throw AssertionError("Must not retry beyond maxAttempts")
+                                        }
+                                    )
+                                )
+                            }
+                        )
+                    )
+                }
+            )
+        )
+        assertEquals(3, attempts)
+        assertEquals(listOf(2, 3), scheduledAttempts)
+    }
+
+    @Test
+    fun localAlarmIntervalHandlesDstTransitionsWithoutDayDrift() {
+        val nyTz = TimeZone.getTimeZone("America/New_York")
+        // Spring forward on Sunday Mar 14, 2027 (EDT begins at 02:00 -> 03:00).
+        // Saturday Mar 13, 2027 23:00 EST (2027-03-14 04:00 UTC) -> Sunday 08:00 EDT (2027-03-14 12:00 UTC) is 8h.
+        val beforeSpringMidnightUtc = utcMillis(2027, 3, 14, 4, 0)
+        val springAlarm = AlarmModel(
+            id = 1,
+            minutesSinceMidnight = 480,
+            alarmTime = "08:00",
+            days = "0000000",
+            isOneTime = 1,
+            activityMonitor = 0,
+            activityInterval = 0,
+            isWeatherEnabled = 0,
+            weatherTypes = "[]",
+            weatherConditionType = 2,
+            activityConditionType = 2,
+            isLocationEnabled = 0,
+            locationConditionType = 2,
+            location = "",
+            alarmDate = "2027-03-14",
+            alarmId = "local-spring",
+            ringOn = 1
+        )
+        assertEquals(
+            8L * 60L * 60_000L,
+            computeLocalAlarmIntervalMillis(
+                alarm = springAlarm,
+                nowMillis = beforeSpringMidnightUtc,
+                localTimeZone = nyTz
+            )
+        )
+
+        // Fall back on Sunday Nov 1, 2026 (EST begins at 02:00):
+        // Nov 1, 2026 00:30 EDT (04:30 UTC) -> Nov 1, 2026 07:00 EST (12:00 UTC) is 7h 30m.
+        val beforeFallBackUtc = utcMillis(2026, 11, 1, 4, 30)
+        val fallAlarm = springAlarm.copy(
+            minutesSinceMidnight = 420,
+            alarmTime = "07:00",
+            alarmDate = "2026-11-01",
+            alarmId = "local-fall"
+        )
+        assertEquals(
+            (7L * 60L + 30L) * 60_000L,
+            computeLocalAlarmIntervalMillis(
+                alarm = fallAlarm,
+                nowMillis = beforeFallBackUtc,
+                localTimeZone = nyTz
+            )
+        )
     }
 }

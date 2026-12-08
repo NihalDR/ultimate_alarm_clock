@@ -121,6 +121,35 @@ class Utils {
     return TimeOfDay(hour: hour, minute: minute);
   }
 
+  static TimeOfDay? tryParseTimeOfDay(
+    String? raw, {
+    bool allowSeconds = true,
+  }) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    final parts = trimmed.split(':');
+    if (parts.length != 2 && !(allowSeconds && parts.length == 3)) {
+      return null;
+    }
+    final hour = int.tryParse(parts[0].trim());
+    final minute = int.tryParse(parts[1].trim());
+    final second = parts.length == 3 ? int.tryParse(parts[2].trim()) : 0;
+    if (hour == null ||
+        minute == null ||
+        second == null ||
+        hour < 0 ||
+        hour >= 24 ||
+        minute < 0 ||
+        minute >= 60 ||
+        second < 0 ||
+        second >= 60) {
+      return null;
+    }
+    return TimeOfDay(hour: hour, minute: minute);
+  }
+
   static DateTime stringToDate(String date){
     final parts = date.split('-');
     final day = int.parse(parts[2]);

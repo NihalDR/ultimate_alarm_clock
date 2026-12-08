@@ -12,20 +12,17 @@ import android.content.SharedPreferences
 import android.hardware.display.DisplayManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.android.volley.DefaultRetryPolicy
-import com.android.volley.Response
+import com.android.volley.RequestQueue
 import com.android.volley.TimeoutError
 import com.android.volley.VolleyError
 import com.android.volley.toolbox.Volley
-import com.ccextractor.ultimate_alarm_clock.LocationHelper
 import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
-import kotlinx.coroutines.async
-import kotlinx.coroutines.runBlocking
-import java.util.Timer
-import kotlin.concurrent.schedule
 import android.content.pm.ServiceInfo
 
 class WeatherFetcherService() : Service() {
@@ -41,9 +38,59 @@ class WeatherFetcherService() : Service() {
         val scheduledTriggerAtMs: Long
     )
 
+    companion object {
+        internal const val MAX_IGNORE_PERSIST_ATTEMPTS = 3
+        internal const val IGNORE_PERSIST_RETRY_DELAY_MS = 200L
+
+        internal class MainThreadRequestCoordinator(
+            private val onStopService: (Int) -> Unit
+        ) {
+            private val pendingStartIds = mutableSetOf<Int>()
+            private var latestStartId: Int = -1
+
+            fun registerStart(startId: Int) {
+                latestStartId = startId
+                pendingStartIds.add(startId)
+            }
+
+            fun finish(startId: Int): Int? {
+                pendingStartIds.remove(startId)
+                if (pendingStartIds.isEmpty() && latestStartId != -1) {
+                    val stopId = latestStartId
+                    onStopService(stopId)
+                    return stopId
+                }
+                return null
+            }
+
+            fun hasPending(): Boolean = pendingStartIds.isNotEmpty()
+        }
+
+        internal fun persistIgnoredWithBoundedRetry(
+            attempt: Int = 1,
+            maxAttempts: Int = MAX_IGNORE_PERSIST_ATTEMPTS,
+            persistAttempt: () -> Boolean,
+            scheduleNextAttempt: (nextAttempt: Int) -> Unit
+        ): Boolean {
+            if (persistAttempt()) {
+                return true
+            }
+            if (attempt < maxAttempts) {
+                scheduleNextAttempt(attempt + 1)
+                return false
+            }
+            return false
+        }
+    }
+
     private lateinit var sharedPreferences: SharedPreferences
     private lateinit var displayManager: DisplayManager
-    
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+    private val requestQueue: RequestQueue by lazy { Volley.newRequestQueue(applicationContext) }
+    private val requestCoordinator = MainThreadRequestCoordinator { stopId ->
+        stopSelf(stopId)
+    }
+
     // Retry configuration
     private val MAX_RETRIES = 3
     private val LOCATION_TIMEOUT = 20000L // 20 seconds
@@ -57,6 +104,7 @@ class WeatherFetcherService() : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        requestCoordinator.registerStart(startId)
         val rawWeatherTypes = intent?.getStringExtra("weatherTypes") ?: ""
         val alarmRequest = WeatherAlarmRequest(
             alarmID = intent?.getStringExtra("alarmID") ?: "",
@@ -77,20 +125,20 @@ class WeatherFetcherService() : Service() {
             ringAlarm(alarmRequest, startId, "Failed to start weather service: ${e.message}")
             return START_NOT_STICKY
         }
-        
+
         if (intent != null) {
             Log.d("WeatherFetcherService", "onStartCommand called")
             Log.d("WeatherFetcherService", "Processing alarm - ID: ${alarmRequest.alarmID}, isShared: ${alarmRequest.isSharedAlarm}")
             Log.d("WeatherFetcherService", "Weather types JSON: ${alarmRequest.weatherTypes}, condition type: ${alarmRequest.weatherConditionType}")
             Log.d("WeatherFetcherService", "Converted weather types: ${alarmRequest.weatherTypesString}")
-            
+
             // Process weather alarm in background
             processWeatherAlarmWithRetry(alarmRequest, startId)
         } else {
             Log.e("WeatherFetcherService", "Intent is null, ringing alarm with error")
             ringAlarm(alarmRequest, startId, "Weather service started with null intent")
         }
-        
+
         return START_NOT_STICKY
     }
     
@@ -198,22 +246,25 @@ class WeatherFetcherService() : Service() {
             { response ->
                 Log.d("WeatherFetcherService", "Weather API response received successfully")
 
-                val currentWeather = SmartControlCombinationService.classifyWeather(
-                    rain = response.current?.rain ?: 0.0,
-                    cloudCover = response.current?.cloudCover ?: 0,
-                    windSpeed10m = response.current?.windSpeed10m ?: 0.0
-                )
-                Log.d("Weather", "Current weather: $currentWeather")
-                Log.d("WeatherTypes", "Selected types: ${alarmRequest.weatherTypesString}")
-
-                val eval = SmartControlCombinationService.evaluateWeatherMatch(
+                val eval = SmartControlCombinationService.evaluateWeatherResponse(
+                    weatherModel = response,
                     weatherConditionType = alarmRequest.weatherConditionType,
-                    weatherTypesRaw = alarmRequest.weatherTypes,
-                    currentWeather = currentWeather
+                    weatherTypesRaw = alarmRequest.weatherTypes
                 )
+                if (!eval.isRealResult) {
+                    Log.w("WeatherFetcherService", "${eval.reason} (attempt $currentAttempt)")
+                    retryOrRingWeatherFailure(
+                        reason = eval.reason,
+                        alarmRequest = alarmRequest,
+                        weatherUrl = weatherUrl,
+                        currentAttempt = currentAttempt,
+                        startId = startId
+                    )
+                    return@GsonRequest
+                }
                 val shouldRingThisAlarm = eval.shouldRing
                 val conditionMessage = eval.reason
-                Log.d("WeatherCondition", "$conditionMessage (current=$currentWeather)")
+                Log.d("WeatherCondition", conditionMessage)
 
                 if (shouldRingThisAlarm) {
                     ringAlarm(alarmRequest, startId, conditionMessage)
@@ -234,9 +285,37 @@ class WeatherFetcherService() : Service() {
         )
 
         // Add the request to the Volley request queue
-        Volley.newRequestQueue(this).add(gsonRequest)
+        requestQueue.add(gsonRequest)
     }
-    
+
+    private fun retryOrRingWeatherFailure(
+        reason: String,
+        alarmRequest: WeatherAlarmRequest,
+        weatherUrl: String,
+        currentAttempt: Int,
+        startId: Int
+    ) {
+        if (currentAttempt < MAX_RETRIES) {
+            Log.d(
+                "WeatherFetcherService",
+                "Retrying weather API call in 3 seconds ($reason)... (attempt ${currentAttempt + 1}/$MAX_RETRIES)"
+            )
+            mainHandler.postDelayed({
+                fetchWeatherWithRetry(alarmRequest, weatherUrl, currentAttempt + 1, startId)
+            }, 3000L)
+        } else {
+            Log.e(
+                "WeatherFetcherService",
+                "Weather API failed after $MAX_RETRIES attempts ($reason) - defaulting to ring"
+            )
+            ringAlarm(
+                alarmRequest,
+                startId,
+                "Weather API failed after $MAX_RETRIES attempts ($reason) - defaulting to ring"
+            )
+        }
+    }
+
     private fun handleWeatherApiError(
         error: VolleyError,
         alarmRequest: WeatherAlarmRequest,
@@ -248,20 +327,23 @@ class WeatherFetcherService() : Service() {
             is TimeoutError -> "API timeout"
             else -> error.message ?: "Unknown error"
         }
-        
+
         Log.e("WeatherFetcherService", "Weather API error: $errorMessage")
-        
-        if (currentAttempt < MAX_RETRIES) {
-            Log.d("WeatherFetcherService", "Retrying weather API call in 3 seconds... (attempt ${currentAttempt + 1}/$MAX_RETRIES)")
-            Timer().schedule(3000) {
-                fetchWeatherWithRetry(alarmRequest, weatherUrl, currentAttempt + 1, startId)
-            }
-        } else {
-            Log.e("WeatherFetcherService", "Weather API failed after $MAX_RETRIES attempts - defaulting to ring")
-            ringAlarm(alarmRequest, startId, "Weather API failed after $MAX_RETRIES attempts - defaulting to ring")
-        }
+        retryOrRingWeatherFailure(
+            reason = errorMessage,
+            alarmRequest = alarmRequest,
+            weatherUrl = weatherUrl,
+            currentAttempt = currentAttempt,
+            startId = startId
+        )
     }
-    
+
+    private fun scheduleFinishRequest(startId: Int, delayMs: Long) {
+        mainHandler.postDelayed({
+            requestCoordinator.finish(startId)
+        }, delayMs)
+    }
+
     private fun ringAlarm(
         alarmRequest: WeatherAlarmRequest,
         startId: Int,
@@ -287,38 +369,68 @@ class WeatherFetcherService() : Service() {
         // Start alarm immediately after weather evaluation
         println("ANDROID STARTING APP")
         this@WeatherFetcherService.startActivity(flutterIntent)
-        logdbHelper.insertLog(
-            "Alarm is ringing. $logMessage",
-            status = LogDatabaseHelper.Status.SUCCESS,
-            type = LogDatabaseHelper.LogType.NORMAL,
-            hasRung = 1
-        )
-        
-        // Stop service after a short delay to ensure app launch
-        Timer().schedule(2000) {
-            stopSelf(startId)
+        try {
+            logdbHelper.insertLog(
+                "Alarm is ringing. $logMessage",
+                status = LogDatabaseHelper.Status.SUCCESS,
+                type = LogDatabaseHelper.LogType.NORMAL,
+                hasRung = 1
+            )
+        } catch (e: Exception) {
+            Log.w("WeatherFetcherService", "Failed writing ring log: ${e.message}")
         }
+
+        scheduleFinishRequest(startId, 2000L)
     }
-    
-    private fun cancelAlarm(alarmRequest: WeatherAlarmRequest, startId: Int, logMessage: String) {
-        AlarmUtils.recordIgnoredAlarmOccurrence(
+
+    private fun cancelAlarm(
+        alarmRequest: WeatherAlarmRequest,
+        startId: Int,
+        logMessage: String,
+        persistAttempt: Int = 1
+    ) {
+        val persisted = AlarmUtils.recordIgnoredAlarmOccurrence(
             context = this@WeatherFetcherService,
             alarmID = alarmRequest.alarmID,
             isSharedAlarm = alarmRequest.isSharedAlarm,
             scheduledTriggerAtMs = alarmRequest.scheduledTriggerAtMs
         )
-        val logdbHelper = LogDatabaseHelper(this@WeatherFetcherService)
-        logdbHelper.insertLog(
-            "Alarm cancelled. $logMessage",
-            status = LogDatabaseHelper.Status.WARNING,
-            type = LogDatabaseHelper.LogType.NORMAL,
-            hasRung = 0
-        )
-        
-        // Stop service immediately if alarm is canceled
-        Timer().schedule(1000) {
-            stopSelf(startId)
+        if (!persisted) {
+            if (persistAttempt < MAX_IGNORE_PERSIST_ATTEMPTS) {
+                Log.w(
+                    "WeatherFetcherService",
+                    "Retrying durable ignore persistence for ${alarmRequest.alarmID} (attempt ${persistAttempt + 1}/$MAX_IGNORE_PERSIST_ATTEMPTS)"
+                )
+                mainHandler.postDelayed({
+                    cancelAlarm(alarmRequest, startId, logMessage, persistAttempt + 1)
+                }, IGNORE_PERSIST_RETRY_DELAY_MS)
+                return
+            }
+            Log.e(
+                "WeatherFetcherService",
+                "Failed to durably persist ignored occurrence for ${alarmRequest.alarmID}; falling back to ring"
+            )
+            ringAlarm(
+                alarmRequest,
+                startId,
+                "Failed to persist ignored alarm state - defaulting to ring"
+            )
+            return
         }
+
+        val logdbHelper = LogDatabaseHelper(this@WeatherFetcherService)
+        try {
+            logdbHelper.insertLog(
+                "Alarm cancelled. $logMessage",
+                status = LogDatabaseHelper.Status.WARNING,
+                type = LogDatabaseHelper.LogType.NORMAL,
+                hasRung = 0
+            )
+        } catch (e: Exception) {
+            Log.w("WeatherFetcherService", "Failed writing cancel log: ${e.message}")
+        }
+
+        scheduleFinishRequest(startId, 1000L)
     }
     
     private fun getWeatherConditions(input: String): String {
@@ -377,6 +489,7 @@ class WeatherFetcherService() : Service() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 

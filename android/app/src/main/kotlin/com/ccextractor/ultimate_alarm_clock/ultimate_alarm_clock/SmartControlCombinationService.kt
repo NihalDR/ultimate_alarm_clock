@@ -187,6 +187,30 @@ class SmartControlCombinationService : Service() {
             }
         }
 
+        internal fun evaluateWeatherResponse(
+            weatherModel: WeatherModel?,
+            weatherConditionType: Int,
+            weatherTypesRaw: String
+        ): ConditionEvaluation {
+            val current = weatherModel?.current
+            val rain = current?.rain
+            val cloudCover = current?.cloudCover
+            val windSpeed = current?.windSpeed10m
+            if (rain == null || cloudCover == null || windSpeed == null) {
+                return ConditionEvaluation(
+                    shouldRing = true,
+                    isRealResult = false,
+                    reason = "Incomplete weather API response"
+                )
+            }
+            val currentWeather = classifyWeather(rain, cloudCover, windSpeed)
+            return evaluateWeatherMatch(
+                weatherConditionType = weatherConditionType,
+                weatherTypesRaw = weatherTypesRaw,
+                currentWeather = currentWeather
+            )
+        }
+
         internal fun evaluateWeatherMatch(
             weatherConditionType: Int,
             weatherTypesRaw: String,
@@ -548,25 +572,15 @@ class SmartControlCombinationService : Service() {
         }
 
         val parsed = runCatching { gson.fromJson(body, WeatherModel::class.java) }.getOrNull()
-        val current = parsed?.current
-        val rain = current?.rain
-        val cloudCover = current?.cloudCover
-        val windSpeed = current?.windSpeed10m
-        if (rain == null || cloudCover == null || windSpeed == null) {
-            Log.w("SmartControlCombination", "Incomplete weather API payload")
-            return ConditionEvaluation(
-                shouldRing = true,
-                isRealResult = false,
-                reason = "Incomplete weather API response"
-            )
-        }
-
-        val currentWeather = classifyWeather(rain, cloudCover, windSpeed)
-        return evaluateWeatherMatch(
+        val eval = evaluateWeatherResponse(
+            weatherModel = parsed,
             weatherConditionType = weatherConditionType,
-            weatherTypesRaw = weatherTypes,
-            currentWeather = currentWeather
+            weatherTypesRaw = weatherTypes
         )
+        if (!eval.isRealResult) {
+            Log.w("SmartControlCombination", eval.reason)
+        }
+        return eval
     }
 
     private fun checkActivityCondition(intent: Intent): ConditionEvaluation {

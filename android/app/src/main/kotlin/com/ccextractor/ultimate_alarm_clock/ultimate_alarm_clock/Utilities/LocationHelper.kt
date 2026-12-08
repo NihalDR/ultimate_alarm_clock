@@ -80,6 +80,55 @@ class LocationHelper(private val context: Context) {
             }
             return if (candAccuracy < bestAccuracy) candidate else currentBest
         }
+
+        internal class ProviderWaitTracker(
+            totalProviders: Int,
+            private val onRelease: () -> Unit
+        ) {
+            private val lock = Any()
+            private var pending = totalProviders.coerceAtLeast(0)
+            private var bestFix: LocationFix? = null
+            private var released = false
+
+            fun onFreshFix(candidate: LocationFix) {
+                var shouldRelease = false
+                synchronized(lock) {
+                    bestFix = selectBetterFreshFix(bestFix, candidate)
+                    if (pending > 0) {
+                        pending -= 1
+                    }
+                    if (!released) {
+                        released = true
+                        shouldRelease = true
+                    }
+                }
+                if (shouldRelease) {
+                    onRelease()
+                }
+            }
+
+            fun onProviderTerminated() {
+                var shouldRelease = false
+                synchronized(lock) {
+                    if (pending > 0) {
+                        pending -= 1
+                    }
+                    if (!released && pending == 0) {
+                        released = true
+                        shouldRelease = true
+                    }
+                }
+                if (shouldRelease) {
+                    onRelease()
+                }
+            }
+
+            fun hasPendingWithoutResult(): Boolean = synchronized(lock) {
+                !released && pending > 0 && bestFix == null
+            }
+
+            fun bestResult(): LocationFix? = synchronized(lock) { bestFix }
+        }
     }
 
     private val locationManager: LocationManager by lazy {
@@ -108,9 +157,8 @@ class LocationHelper(private val context: Context) {
         }
         if (activeProviders.isEmpty()) return null
 
-        val lock = Any()
-        var bestActiveFix: LocationFix? = null
         val latch = CountDownLatch(1)
+        val tracker = ProviderWaitTracker(activeProviders.size) { latch.countDown() }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val executor = Executors.newSingleThreadExecutor()
@@ -125,24 +173,30 @@ class LocationHelper(private val context: Context) {
                             signal,
                             executor,
                             Consumer<Location?> { location ->
-                                if (location == null) return@Consumer
+                                if (location == null) {
+                                    tracker.onProviderTerminated()
+                                    return@Consumer
+                                }
                                 val fix = toLocationFix(location)
                                 val nowMs = System.currentTimeMillis()
                                 val nowElapsed = SystemClock.elapsedRealtimeNanos()
                                 if (isFixFresh(fix, nowMs, nowElapsed, maxAgeMs)) {
-                                    synchronized(lock) {
-                                        bestActiveFix = selectBetterFreshFix(bestActiveFix, fix)
-                                    }
-                                    latch.countDown()
+                                    tracker.onFreshFix(fix)
+                                } else {
+                                    tracker.onProviderTerminated()
                                 }
                             }
                         )
                     } catch (_: SecurityException) {
                         android.util.Log.w("LocationHelper", "No permission for active provider $provider")
+                        tracker.onProviderTerminated()
                     } catch (_: Exception) {
+                        tracker.onProviderTerminated()
                     }
                 }
-                latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+                if (tracker.hasPendingWithoutResult()) {
+                    latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+                }
             } finally {
                 signals.forEach { it.cancel() }
                 executor.shutdownNow()
@@ -152,23 +206,32 @@ class LocationHelper(private val context: Context) {
             val registeredListeners = mutableListOf<LocationListener>()
             try {
                 for (provider in activeProviders) {
+                    var completed = false
                     val listener = object : LocationListener {
                         override fun onLocationChanged(location: Location) {
                             val fix = toLocationFix(location)
                             val nowMs = System.currentTimeMillis()
                             val nowElapsed = SystemClock.elapsedRealtimeNanos()
                             if (isFixFresh(fix, nowMs, nowElapsed, maxAgeMs)) {
-                                synchronized(lock) {
-                                    bestActiveFix = selectBetterFreshFix(bestActiveFix, fix)
+                                if (!completed) {
+                                    completed = true
+                                    tracker.onFreshFix(fix)
                                 }
-                                latch.countDown()
+                            } else if (!completed) {
+                                completed = true
+                                tracker.onProviderTerminated()
                             }
                         }
 
                         @Deprecated("Deprecated in Java")
                         override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
                         override fun onProviderEnabled(provider: String) {}
-                        override fun onProviderDisabled(provider: String) {}
+                        override fun onProviderDisabled(provider: String) {
+                            if (!completed) {
+                                completed = true
+                                tracker.onProviderTerminated()
+                            }
+                        }
                     }
                     try {
                         @Suppress("DEPRECATION")
@@ -176,10 +239,18 @@ class LocationHelper(private val context: Context) {
                         registeredListeners.add(listener)
                     } catch (_: SecurityException) {
                         android.util.Log.w("LocationHelper", "No permission for active provider $provider")
+                        if (!completed) {
+                            completed = true
+                            tracker.onProviderTerminated()
+                        }
                     } catch (_: Exception) {
+                        if (!completed) {
+                            completed = true
+                            tracker.onProviderTerminated()
+                        }
                     }
                 }
-                if (registeredListeners.isNotEmpty()) {
+                if (registeredListeners.isNotEmpty() && tracker.hasPendingWithoutResult()) {
                     latch.await(timeoutMs, TimeUnit.MILLISECONDS)
                 }
             } finally {
@@ -190,7 +261,7 @@ class LocationHelper(private val context: Context) {
             }
         }
 
-        return synchronized(lock) { bestActiveFix }
+        return tracker.bestResult()
     }
 
     fun getCurrentLocationFix(

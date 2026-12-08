@@ -68,7 +68,7 @@
             android:name=".WeatherFetcherService"
             android:foregroundServiceType="location"
             android:enabled="true"
-            android:exported="true"></service>
+            android:exported="false"></service>
         <service
             android:name=".LocationFetcherService"
             android:foregroundServiceType="location"

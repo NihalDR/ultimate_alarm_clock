@@ -419,6 +419,22 @@ class IsarDb {
     }
   }
 
+  static int _nextLocalMutationGen = 0;
+  static final Map<String, int> _localAlarmMutationGenerations =
+      <String, int>{};
+
+  static int bumpLocalMutationGeneration(String alarmId) {
+    if (alarmId.isEmpty) return 0;
+    final next = ++_nextLocalMutationGen;
+    _localAlarmMutationGenerations[alarmId] = next;
+    return next;
+  }
+
+  static int currentLocalMutationGeneration(String alarmId) {
+    if (alarmId.isEmpty) return 0;
+    return _localAlarmMutationGenerations[alarmId] ?? 0;
+  }
+
   static Future<AlarmModel> addAlarm(AlarmModel alarmRecord) async {
     return serializedAlarmWrite(alarmRecord.alarmID, () async {
       final isarProvider = IsarDb();
@@ -427,6 +443,7 @@ class IsarDb {
       await db.writeTxn(() async {
         await db.alarmModels.put(alarmRecord);
       });
+      bumpLocalMutationGeneration(alarmRecord.alarmID);
       final sqlmap = alarmRecord.toSQFliteMap();
       print(sqlmap);
 
@@ -606,6 +623,7 @@ class IsarDb {
       await db.writeTxn(() async {
         await db.alarmModels.put(alarmRecord);
       });
+      bumpLocalMutationGeneration(alarmRecord.alarmID);
 
       // Detailed alarm update log (NORMAL - always visible)
       String alarmType = alarmRecord.isSharedAlarmEnabled ? 'SHARED' : 'LOCAL';
@@ -726,11 +744,18 @@ class IsarDb {
 
   /// Disables a local alarm across Isar and SQLite boundaries so a failed
   /// SQLite sync can later retry only the incomplete write safely.
-  static Future<({bool isarCommitted, bool persisted, bool conflicted})>
-      disableLocalAlarm(
+  static Future<
+      ({
+        bool isarCommitted,
+        bool persisted,
+        bool conflicted,
+        int mutationGeneration,
+      })> disableLocalAlarm(
     AlarmModel alarmRecord,
   ) async {
     return serializedAlarmWrite(alarmRecord.alarmID, () async {
+      final capturedGeneration =
+          currentLocalMutationGeneration(alarmRecord.alarmID);
       bool isarCommitted = false;
       try {
         final isarProvider = IsarDb();
@@ -755,7 +780,6 @@ class IsarDb {
             await db.alarmModels.put(current);
           }
           targetRecord = current;
-          isarCommitted = true;
         });
 
         if (conflicted) {
@@ -763,7 +787,11 @@ class IsarDb {
             isarCommitted: false,
             persisted: false,
             conflicted: true,
+            mutationGeneration: capturedGeneration,
           );
+        }
+        if (targetRecord != null) {
+          isarCommitted = true;
         }
 
         alarmRecord.isEnabled = false;
@@ -781,6 +809,7 @@ class IsarDb {
           isarCommitted: isarCommitted,
           persisted: sqliteResult.sqliteCommitted,
           conflicted: sqliteResult.conflicted,
+          mutationGeneration: capturedGeneration,
         );
       } catch (e) {
         debugPrint('Failed to disable local alarm ${alarmRecord.alarmID}: $e');
@@ -788,6 +817,7 @@ class IsarDb {
           isarCommitted: isarCommitted,
           persisted: false,
           conflicted: false,
+          mutationGeneration: capturedGeneration,
         );
       }
     });
@@ -801,7 +831,14 @@ class IsarDb {
     required Future<bool> Function() prepareIsarDisabled,
     required Future<({bool sqliteCommitted, bool conflicted})> Function()
         disableSqlite,
+    int? expectedMutationGeneration,
+    int Function()? currentMutationGeneration,
   }) async {
+    if (expectedMutationGeneration != null &&
+        currentMutationGeneration != null &&
+        currentMutationGeneration() != expectedMutationGeneration) {
+      return (isarCommitted: false, persisted: false, conflicted: true);
+    }
     var isarCommitted = repairSqliteOnly;
     try {
       final isarReady = await prepareIsarDisabled();
@@ -831,6 +868,7 @@ class IsarDb {
       retryDisableLocalAlarm(
     AlarmModel expectedSnapshot, {
     required bool repairSqliteOnly,
+    int? expectedMutationGeneration,
   }) async {
     return serializedAlarmWrite(expectedSnapshot.alarmID, () async {
       final isarProvider = IsarDb();
@@ -839,6 +877,9 @@ class IsarDb {
 
       return executeLocalDisableRetry(
         repairSqliteOnly: repairSqliteOnly,
+        expectedMutationGeneration: expectedMutationGeneration,
+        currentMutationGeneration: () =>
+            currentLocalMutationGeneration(expectedSnapshot.alarmID),
         prepareIsarDisabled: () async {
           if (repairSqliteOnly) {
             current = await db.alarmModels
@@ -851,7 +892,6 @@ class IsarDb {
                 current!.label == expectedSnapshot.label;
           }
 
-          var readyInIsar = false;
           await db.writeTxn(() async {
             final live = await db.alarmModels
                 .filter()
@@ -867,9 +907,8 @@ class IsarDb {
               await db.alarmModels.put(live);
             }
             current = live;
-            readyInIsar = true;
           });
-          return readyInIsar && current != null;
+          return current != null;
         },
         disableSqlite: () => _disableLocalAlarmInSqlite(current!, db),
       );
@@ -993,6 +1032,7 @@ class IsarDb {
       await db.writeTxn(() async {
         await db.alarmModels.delete(id);
       });
+      bumpLocalMutationGeneration(tobedeleted.alarmID);
 
       // Detailed alarm deletion log (NORMAL - always visible)
       String alarmType = tobedeleted.isSharedAlarmEnabled ? 'SHARED' : 'LOCAL';

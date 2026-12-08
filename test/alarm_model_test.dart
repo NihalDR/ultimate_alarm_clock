@@ -552,5 +552,55 @@ void main() {
         );
       },
     );
+
+    test(
+      'scheduleVersion parses from DocumentSnapshot/map and increments in buildSharedUpdatePayload',
+      () {
+        final user = UserModel(
+          fullName: 'Owner',
+          firstName: 'Owner',
+          lastName: 'User',
+          email: 'owner@example.com',
+          id: 'owner-1',
+        );
+        final snapshot = _FakeSnapshot('shared-ver-1', {
+          'alarmID': 'alarm-ver-1',
+          'ownerId': 'owner-1',
+          'ownerName': 'Owner',
+          'alarmTime': '08:00',
+          'mainAlarmTime': '08:00',
+          'minutesSinceMidnight': 480,
+          'days': [true, false, false, true, false, false, false],
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+          'scheduleVersion': 4,
+        });
+        final parsed = AlarmModel.fromDocumentSnapshot(
+          documentSnapshot: snapshot,
+          user: user,
+        );
+        expect(parsed.scheduleVersion, 4);
+
+        final edited = AlarmModel.fromMap({
+          'firestoreId': 'shared-ver-1',
+          'alarmID': 'alarm-ver-1',
+          'ownerId': 'owner-1',
+          'ownerName': 'Owner',
+          'alarmTime': '08:00',
+          'mainAlarmTime': '08:00',
+          'minutesSinceMidnight': 480,
+          'days': [false, false, false, true, false, false, false],
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+          'scheduleVersion': 4,
+        });
+        final payload = FirestoreDb.buildSharedUpdatePayload(
+          liveData: snapshot.data(),
+          alarmRecord: edited,
+        );
+        expect(payload['scheduleVersion'], 5);
+        expect(payload['dismissedByUsers'], isEmpty);
+      },
+    );
   });
 }

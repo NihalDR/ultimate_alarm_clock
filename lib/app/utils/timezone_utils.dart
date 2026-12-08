@@ -887,15 +887,22 @@ class TimezoneUtils {
     );
     final hasExplicitStoredDate =
         storedMainAlarmDate != null || storedAlarmDate != null;
-    final hasExplicitMainDate = storedMainAlarmDate != null &&
-        DateTime(
-          storedMainAlarmDate.year,
-          storedMainAlarmDate.month,
-          storedMainAlarmDate.day,
-        ).isAfter(todayOnly);
+    final storedMainDateOnly = storedMainAlarmDate != null
+        ? DateTime(
+            storedMainAlarmDate.year,
+            storedMainAlarmDate.month,
+            storedMainAlarmDate.day,
+          )
+        : null;
+    final hasExplicitMainDate = isSharedAlarmEnabled &&
+        storedRingOn &&
+        storedMainDateOnly != null &&
+        !storedMainDateOnly.isBefore(todayOnly);
     final hasPendingStoredOverride = isSharedAlarmEnabled
         ? (hasExplicitMainDate ||
-            (storedRingOn && !storedEffectiveLocal.isBefore(nowMinute)))
+            (storedRingOn &&
+                (!baseLocalDateTime.isBefore(nowMinute) ||
+                    !storedEffectiveLocal.isBefore(nowMinute))))
         : (localDateOnly.isAfter(todayOnly) ||
             (storedRingOn && !storedEffectiveLocal.isBefore(nowMinute)));
     final restoredLocalDate =

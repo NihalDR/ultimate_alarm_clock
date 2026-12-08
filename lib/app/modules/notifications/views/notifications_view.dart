@@ -501,37 +501,57 @@ class NotificationsView extends GetView<NotificationsController> {
                           );
                           debugPrint('🔄 Loading dialog shown');
                           
-                          bool alarmScheduled = true;
-                          if (isAlarm) {
-                            debugPrint('🔔 Accepting shared alarm...');
-                            final acceptance =
-                                await controller.acceptSharedALarm(
-                              notification['owner'],
-                              notification['AlarmName'],
-                            );
-                            alarmScheduled = acceptance.scheduled;
-                            debugPrint(
-                              '✅ Shared alarm accepted (scheduled=$alarmScheduled)',
-                            );
-                          } else {
-                            debugPrint('📁 Importing profile...');
-                            await controller.importProfile(
-                              notification['owner'],
-                              notification['profileName'],
-                            );
-                            debugPrint('✅ Profile imported successfully');
-                          }
-
-                          debugPrint('🗑️ Removing notification item...');
-                          await FirestoreDb.removeItem(notification);
-                          debugPrint('✅ Notification item removed');
+                          debugPrint(
+                            '🔔 Processing shared invitation acceptance / removal...',
+                          );
+                          final result = await controller
+                              .acceptOrRetryRemoveInvitation(
+                            notification: notification,
+                            isAlarm: isAlarm,
+                          );
+                          final bool alarmScheduled = result.alarmScheduled;
 
                           // Close all dialogs and navigate back to notifications
                           debugPrint('❌ Closing all dialogs');
                           Get.until((route) => !Get.isDialogOpen!);
 
                           debugPrint('🎉 Showing acceptance feedback snackbar');
-                          if (!isAlarm || alarmScheduled) {
+                          if (!result.removed) {
+                            Get.snackbar(
+                              'Shared ${isAlarm ? 'Alarm' : 'Profile'} Added',
+                              isAlarm && !alarmScheduled
+                                  ? 'Membership saved and device scheduling is syncing, but the invitation could not be removed yet.'
+                                  : 'Shared ${isAlarm ? 'alarm' : 'profile'} was added, but the invitation could not be removed from your inbox.',
+                              backgroundColor: Colors.orange.withOpacity(0.15),
+                              colorText: Colors.orange,
+                              snackPosition: SnackPosition.TOP,
+                              margin: const EdgeInsets.all(16),
+                              borderRadius: 12,
+                              duration: const Duration(seconds: 6),
+                              mainButton: TextButton(
+                                onPressed: () async {
+                                  final retryResult = await controller
+                                      .acceptOrRetryRemoveInvitation(
+                                    notification: notification,
+                                    isAlarm: isAlarm,
+                                  );
+                                  if (retryResult.removed) {
+                                    Get.snackbar(
+                                      'Removed',
+                                      'Invitation removed from inbox.',
+                                      backgroundColor:
+                                          kprimaryColor.withOpacity(0.1),
+                                      colorText: kprimaryColor,
+                                      snackPosition: SnackPosition.TOP,
+                                      margin: const EdgeInsets.all(16),
+                                      borderRadius: 12,
+                                    );
+                                  }
+                                },
+                                child: const Text('Retry Cleanup'),
+                              ),
+                            );
+                          } else if (!isAlarm || alarmScheduled) {
                             Get.snackbar(
                               'Success!',
                               'Shared ${isAlarm ? 'alarm' : 'profile'} added successfully',

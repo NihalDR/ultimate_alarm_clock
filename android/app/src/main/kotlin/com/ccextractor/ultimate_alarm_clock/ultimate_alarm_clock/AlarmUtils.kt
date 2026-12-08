@@ -41,6 +41,13 @@ object AlarmUtils {
     const val PREF_SHARED_ALARM_FCM_RESCHEDULED = "flutter.shared_alarm_fcm_rescheduled"
     const val PREF_SHARED_ALARM_NATIVE_SYNC_STATE = "flutter.shared_alarm_native_sync_state"
     const val PREF_SHARED_ALARM_FCM_ARMED_AT_MS = "flutter.shared_alarm_fcm_armed_at_ms"
+    const val PREF_SHARED_ALARM_CACHE_GENERATION = "flutter.shared_alarm_cache_generation"
+    const val PREF_SHARED_ALARM_FCM_ARM_GENERATION = "flutter.shared_alarm_fcm_arm_generation"
+    const val PREF_SHARED_ALARM_NEXT_FETCH_SEQ = "flutter.shared_alarm_next_fetch_seq"
+    const val PREF_SHARED_ALARM_ARMED_FETCH_GEN = "flutter.shared_alarm_armed_fetch_gen"
+    const val PREF_SHARED_ALARM_FETCH_WATERMARKS = "flutter.shared_alarm_fetch_watermarks"
+    const val PREF_SHARED_ALARM_LAST_CLEAR_FETCH_GEN = "flutter.shared_alarm_last_clear_fetch_gen"
+    const val PREF_SHARED_ALARM_SCHEDULE_REVISION = "flutter.shared_alarm_schedule_revision"
     const val PREF_SHARED_ALARM_USER_ID = "flutter.shared_alarm_user_id"
     const val PREF_PENDING_IGNORED_ALARMS = "flutter.pending_ignored_alarms"
 
@@ -59,7 +66,8 @@ object AlarmUtils {
         val targetAlarmDate: String?,
         val mainAlarmTime: String?,
         val offsetMinutes: Int,
-        val isOffsetBefore: Boolean
+        val isOffsetBefore: Boolean,
+        val scheduleVersion: Long? = null
     )
 
     sealed class FcmRescheduleOutcome {
@@ -92,7 +100,9 @@ object AlarmUtils {
     data class NativeSharedResyncEvaluation(
         val status: NativeSharedSyncStatus,
         val cachedAlarmId: String,
-        val cachedTriggerAtMs: Long
+        val cachedTriggerAtMs: Long,
+        val cacheGeneration: Long = 0L,
+        val fcmArmGeneration: Long = 0L
     ) {
         val needsResync: Boolean
             get() = status == NativeSharedSyncStatus.MISSING_NATIVE_TIMER ||
@@ -101,6 +111,182 @@ object AlarmUtils {
             get() = status != NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE
         val hasNewerNativeSchedule: Boolean
             get() = status == NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE
+    }
+
+    enum class FcmRevisionDecision {
+        PROCEED_AUTHORITATIVE,
+        NEEDS_SERVER_REFRESH,
+        REJECT_STALE,
+        SKIP_ALREADY_APPLIED
+    }
+
+    data class SharedFetchBaseline(
+        val cacheGeneration: Long,
+        val fcmArmGeneration: Long,
+        val fetchGeneration: Long
+    )
+
+    internal fun bumpSharedCacheGeneration(
+        sharedPreferences: android.content.SharedPreferences,
+        editor: android.content.SharedPreferences.Editor
+    ): Long {
+        val next = sharedPreferences.getLong(PREF_SHARED_ALARM_CACHE_GENERATION, 0L) + 1L
+        editor.putLong(PREF_SHARED_ALARM_CACHE_GENERATION, next)
+        return next
+    }
+
+    internal fun bumpFcmArmGeneration(
+        sharedPreferences: android.content.SharedPreferences,
+        editor: android.content.SharedPreferences.Editor
+    ): Long {
+        val next = sharedPreferences.getLong(PREF_SHARED_ALARM_FCM_ARM_GENERATION, 0L) + 1L
+        editor.putLong(PREF_SHARED_ALARM_FCM_ARM_GENERATION, next)
+        return next
+    }
+
+    fun beginSharedAlarmFetch(
+        sharedPreferences: android.content.SharedPreferences,
+        reserveFetchSeq: Boolean = true
+    ): SharedFetchBaseline {
+        synchronized(sharedCacheLock) {
+            val cacheGen = sharedPreferences.getLong(PREF_SHARED_ALARM_CACHE_GENERATION, 0L)
+            val fcmArmGen = sharedPreferences.getLong(PREF_SHARED_ALARM_FCM_ARM_GENERATION, 0L)
+            val fetchGen = if (reserveFetchSeq) {
+                val next = sharedPreferences.getLong(PREF_SHARED_ALARM_NEXT_FETCH_SEQ, 0L) + 1L
+                sharedPreferences.edit()
+                    .putLong(PREF_SHARED_ALARM_NEXT_FETCH_SEQ, next)
+                    .apply()
+                next
+            } else {
+                sharedPreferences.getLong(PREF_SHARED_ALARM_NEXT_FETCH_SEQ, 0L)
+            }
+            return SharedFetchBaseline(
+                cacheGeneration = cacheGen,
+                fcmArmGeneration = fcmArmGen,
+                fetchGeneration = fetchGen
+            )
+        }
+    }
+
+    internal fun readAlarmFetchWatermark(
+        sharedPreferences: android.content.SharedPreferences,
+        alarmId: String
+    ): Long? {
+        if (alarmId.isEmpty()) return null
+        val raw = sharedPreferences.getString(PREF_SHARED_ALARM_FETCH_WATERMARKS, null) ?: return null
+        return try {
+            val obj = JSONObject(raw)
+            if (obj.has(alarmId)) obj.optLong(alarmId, -1L).takeIf { it > 0L } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun writeAlarmFetchWatermark(
+        sharedPreferences: android.content.SharedPreferences,
+        editor: android.content.SharedPreferences.Editor,
+        alarmId: String,
+        fetchGen: Long
+    ) {
+        if (alarmId.isEmpty() || fetchGen <= 0L) return
+        val obj = try {
+            val raw = sharedPreferences.getString(PREF_SHARED_ALARM_FETCH_WATERMARKS, null)
+            if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val existing = obj.optLong(alarmId, 0L)
+        if (fetchGen > existing) {
+            obj.put(alarmId, fetchGen)
+        }
+        // Keep bounded number of alarm watermark entries ordered by newest fetchGen.
+        if (obj.length() > 64) {
+            val pairs = mutableListOf<Pair<String, Long>>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                pairs.add(k to obj.optLong(k, 0L))
+            }
+            pairs.sortByDescending { it.second }
+            val trimmed = JSONObject()
+            for ((k, v) in pairs.take(64)) {
+                trimmed.put(k, v)
+            }
+            editor.putString(PREF_SHARED_ALARM_FETCH_WATERMARKS, trimmed.toString())
+        } else {
+            editor.putString(PREF_SHARED_ALARM_FETCH_WATERMARKS, obj.toString())
+        }
+    }
+
+    internal fun removeAlarmFetchWatermark(
+        sharedPreferences: android.content.SharedPreferences,
+        editor: android.content.SharedPreferences.Editor,
+        alarmId: String
+    ) {
+        if (alarmId.isEmpty()) return
+        val raw = sharedPreferences.getString(PREF_SHARED_ALARM_FETCH_WATERMARKS, null) ?: return
+        try {
+            val obj = JSONObject(raw)
+            if (obj.has(alarmId)) {
+                obj.remove(alarmId)
+                editor.putString(PREF_SHARED_ALARM_FETCH_WATERMARKS, obj.toString())
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun canonicalScheduleMetadataKey(
+        days: String?,
+        alarmDate: String?,
+        ringOn: Int,
+        isTimezoneEnabled: Int,
+        timezoneId: String?,
+        targetAlarmTime: String?,
+        targetAlarmDate: String?,
+        mainAlarmTime: String?,
+        offsetMinutes: Int,
+        isOffsetBefore: Boolean
+    ): String {
+        return listOf(
+            days ?: "",
+            alarmDate?.trim() ?: "",
+            ringOn.toString(),
+            isTimezoneEnabled.toString(),
+            timezoneId?.trim() ?: "",
+            targetAlarmTime?.trim() ?: "",
+            targetAlarmDate?.trim() ?: "",
+            mainAlarmTime?.trim() ?: "",
+            offsetMinutes.coerceAtLeast(0).toString(),
+            isOffsetBefore.toString()
+        ).joinToString("|")
+    }
+
+    fun evaluateFcmPushRevisionGate(
+        hasAuthoritativeSchedule: Boolean,
+        payloadScheduleVersion: Long?,
+        cachedScheduleVersion: Long,
+        hasNativeTimer: Boolean,
+        syncState: String
+    ): FcmRevisionDecision {
+        if (payloadScheduleVersion == null || payloadScheduleVersion <= 0L) {
+            return FcmRevisionDecision.NEEDS_SERVER_REFRESH
+        }
+        if (cachedScheduleVersion > 0L) {
+            if (payloadScheduleVersion < cachedScheduleVersion) {
+                return FcmRevisionDecision.REJECT_STALE
+            }
+            if (payloadScheduleVersion == cachedScheduleVersion &&
+                hasNativeTimer &&
+                syncState != SYNC_STATE_NEEDS_FULL_REFRESH
+            ) {
+                return FcmRevisionDecision.SKIP_ALREADY_APPLIED
+            }
+        }
+        return if (hasAuthoritativeSchedule) {
+            FcmRevisionDecision.PROCEED_AUTHORITATIVE
+        } else {
+            FcmRevisionDecision.NEEDS_SERVER_REFRESH
+        }
     }
 
     private data class SharedScheduleMetadata(
@@ -1082,7 +1268,12 @@ object AlarmUtils {
         fcmRescheduledFlag: Boolean,
         hasNativeTimer: Boolean,
         incomingId: String,
-        incomingTriggerAtMs: Long
+        incomingTriggerAtMs: Long,
+        previousScheduleVersion: Long = -1L,
+        incomingScheduleVersion: Long? = null,
+        previousHasScheduleMetadata: Boolean = false,
+        previousScheduleMetadataKey: String? = null,
+        incomingScheduleMetadataKey: String? = null
     ): CacheUpdateAuthorization {
         val effectiveSyncState = when {
             previousSyncState.isNotEmpty() -> previousSyncState
@@ -1094,11 +1285,25 @@ object AlarmUtils {
             hasNativeTimer &&
             previousTriggerAtMs > 0L
         ) {
-            return if (incomingId == previousId && incomingTriggerAtMs == previousTriggerAtMs) {
-                CacheUpdateAuthorization.ALLOW_METADATA_ENRICH_KEEP_FCM
-            } else {
-                CacheUpdateAuthorization.BLOCKED_FCM_PROTECTED
+            if (incomingId != previousId || incomingTriggerAtMs != previousTriggerAtMs) {
+                return CacheUpdateAuthorization.BLOCKED_FCM_PROTECTED
             }
+            if (previousScheduleVersion > 0L) {
+                if (incomingScheduleVersion == null ||
+                    incomingScheduleVersion <= 0L ||
+                    incomingScheduleVersion != previousScheduleVersion
+                ) {
+                    return CacheUpdateAuthorization.BLOCKED_FCM_PROTECTED
+                }
+            }
+            if (previousHasScheduleMetadata &&
+                previousScheduleMetadataKey != null &&
+                incomingScheduleMetadataKey != null &&
+                incomingScheduleMetadataKey != previousScheduleMetadataKey
+            ) {
+                return CacheUpdateAuthorization.BLOCKED_FCM_PROTECTED
+            }
+            return CacheUpdateAuthorization.ALLOW_METADATA_ENRICH_KEEP_FCM
         }
         return CacheUpdateAuthorization.ALLOW_UPDATE
     }
@@ -1115,16 +1320,46 @@ object AlarmUtils {
         inMemoryAlarmId: String,
         inMemoryAlarmType: String,
         inMemoryTriggerAtMs: Long,
-        fcmArmedAtMs: Long = 0L,
-        authoritativeServerFetchStartedAtMs: Long? = null
+        fcmArmGeneration: Long = 0L,
+        authoritativeFetchFcmArmGen: Long? = null,
+        armedFetchWatermarkForAlarm: Long? = null,
+        activeArmedFetchGen: Long = 0L,
+        lastClearFetchGen: Long = 0L,
+        authoritativeFetchGeneration: Long? = null,
+        cachedScheduleVersion: Long = -1L,
+        incomingScheduleVersion: Long? = null
     ): NativeSharedSyncStatus {
-        if (!hasNativeTimer) {
-            return NativeSharedSyncStatus.MISSING_NATIVE_TIMER
-        }
         val effectiveSyncState = when {
             syncState.isNotEmpty() -> syncState
             fcmRescheduledFlag -> SYNC_STATE_FCM_ARMED
             else -> SYNC_STATE_NONE
+        }
+        if (authoritativeFetchGeneration != null && authoritativeFetchGeneration > 0L) {
+            if (hasNativeTimer &&
+                hasActiveCache &&
+                !expectedAlarmId.isNullOrEmpty() &&
+                expectedAlarmId == cachedAlarmId &&
+                armedFetchWatermarkForAlarm != null &&
+                armedFetchWatermarkForAlarm > 0L &&
+                authoritativeFetchGeneration < armedFetchWatermarkForAlarm
+            ) {
+                return NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE
+            }
+            if (hasNativeTimer &&
+                hasActiveCache &&
+                activeArmedFetchGen > 0L &&
+                authoritativeFetchGeneration < activeArmedFetchGen
+            ) {
+                return NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE
+            }
+            if (lastClearFetchGen > 0L &&
+                authoritativeFetchGeneration < lastClearFetchGen
+            ) {
+                return NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE
+            }
+        }
+        if (!hasNativeTimer) {
+            return NativeSharedSyncStatus.MISSING_NATIVE_TIMER
         }
         if (hasActiveCache && effectiveSyncState == SYNC_STATE_FCM_ARMED) {
             val matchesId = expectedAlarmId.isNullOrEmpty() || expectedAlarmId == cachedAlarmId
@@ -1132,9 +1367,25 @@ object AlarmUtils {
                 expectedTriggerAtMs <= 0L ||
                 cachedTriggerAtMs <= 0L ||
                 expectedTriggerAtMs == cachedTriggerAtMs
+            val hasStrictVersionOrder = matchesId &&
+                cachedScheduleVersion > 0L &&
+                incomingScheduleVersion != null &&
+                incomingScheduleVersion > 0L
+            if (hasStrictVersionOrder && incomingScheduleVersion!! < cachedScheduleVersion) {
+                return NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE
+            }
+            val isStrictlyNewerVersion =
+                hasStrictVersionOrder && incomingScheduleVersion!! > cachedScheduleVersion
+            if (authoritativeFetchFcmArmGen != null &&
+                authoritativeFetchFcmArmGen < fcmArmGeneration &&
+                !isStrictlyNewerVersion
+            ) {
+                return NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE
+            }
             if (cachedTriggerAtMs > 0L && (!matchesId || !matchesTrigger)) {
-                if (authoritativeServerFetchStartedAtMs != null &&
-                    authoritativeServerFetchStartedAtMs > fcmArmedAtMs
+                if ((authoritativeFetchFcmArmGen != null &&
+                        authoritativeFetchFcmArmGen >= fcmArmGeneration) ||
+                    isStrictlyNewerVersion
                 ) {
                     return NativeSharedSyncStatus.NEEDS_FULL_RESYNC
                 }
@@ -1174,7 +1425,9 @@ object AlarmUtils {
         inMemoryAlarmId: String = "",
         inMemoryAlarmType: String = "",
         inMemoryTriggerAtMs: Long = 0L,
-        authoritativeServerFetchStartedAtMs: Long? = null
+        authoritativeFetchFcmArmGen: Long? = null,
+        authoritativeFetchGeneration: Long? = null,
+        incomingScheduleVersion: Long? = null
     ): NativeSharedResyncEvaluation {
         synchronized(sharedCacheLock) {
             val hasActiveCache =
@@ -1186,8 +1439,21 @@ object AlarmUtils {
                 sharedPreferences.getBoolean(PREF_SHARED_ALARM_FCM_RESCHEDULED, false)
             val syncState =
                 sharedPreferences.getString(PREF_SHARED_ALARM_NATIVE_SYNC_STATE, "") ?: ""
-            val fcmArmedAtMs =
-                sharedPreferences.getLong(PREF_SHARED_ALARM_FCM_ARMED_AT_MS, 0L)
+            val cacheGeneration =
+                sharedPreferences.getLong(PREF_SHARED_ALARM_CACHE_GENERATION, 0L)
+            val fcmArmGeneration =
+                sharedPreferences.getLong(PREF_SHARED_ALARM_FCM_ARM_GENERATION, 0L)
+            val cachedScheduleVersion =
+                sharedPreferences.getLong(PREF_SHARED_ALARM_SCHEDULE_REVISION, -1L)
+            val armedFetchWatermark = if (!expectedAlarmId.isNullOrEmpty()) {
+                readAlarmFetchWatermark(sharedPreferences, expectedAlarmId)
+            } else {
+                null
+            }
+            val activeArmedFetchGen =
+                sharedPreferences.getLong(PREF_SHARED_ALARM_ARMED_FETCH_GEN, 0L)
+            val lastClearFetchGen =
+                sharedPreferences.getLong(PREF_SHARED_ALARM_LAST_CLEAR_FETCH_GEN, 0L)
             val status = computeNativeSharedResyncStatus(
                 syncState = syncState,
                 fcmRescheduledFlag = fcmRescheduled,
@@ -1200,13 +1466,21 @@ object AlarmUtils {
                 inMemoryAlarmId = inMemoryAlarmId,
                 inMemoryAlarmType = inMemoryAlarmType,
                 inMemoryTriggerAtMs = inMemoryTriggerAtMs,
-                fcmArmedAtMs = fcmArmedAtMs,
-                authoritativeServerFetchStartedAtMs = authoritativeServerFetchStartedAtMs
+                fcmArmGeneration = fcmArmGeneration,
+                authoritativeFetchFcmArmGen = authoritativeFetchFcmArmGen,
+                armedFetchWatermarkForAlarm = armedFetchWatermark,
+                activeArmedFetchGen = activeArmedFetchGen,
+                lastClearFetchGen = lastClearFetchGen,
+                authoritativeFetchGeneration = authoritativeFetchGeneration,
+                cachedScheduleVersion = cachedScheduleVersion,
+                incomingScheduleVersion = incomingScheduleVersion
             )
             return NativeSharedResyncEvaluation(
                 status = status,
                 cachedAlarmId = cachedId,
-                cachedTriggerAtMs = cachedTrigger
+                cachedTriggerAtMs = cachedTrigger,
+                cacheGeneration = cacheGeneration,
+                fcmArmGeneration = fcmArmGeneration
             )
         }
     }
@@ -1270,10 +1544,11 @@ object AlarmUtils {
                     currentTime == fallbackAlarmTime &&
                     currentTrigger == meta.triggerAtMs
                 ) {
-                    sharedPreferences.edit()
-                        .putLong(PREF_SHARED_ALARM_TRIGGER_AT_MS, schedule.scheduledTriggerAtMs)
-                        .putString("flutter.shared_alarm_time", formattedTime)
-                        .apply()
+                    val editor = sharedPreferences.edit()
+                    editor.putLong(PREF_SHARED_ALARM_TRIGGER_AT_MS, schedule.scheduledTriggerAtMs)
+                    editor.putString("flutter.shared_alarm_time", formattedTime)
+                    bumpSharedCacheGeneration(sharedPreferences, editor)
+                    editor.apply()
                 }
             }
         }
@@ -1341,14 +1616,20 @@ object AlarmUtils {
     fun clearSharedAlarmCacheKeys(
         context: Context,
         expectedAlarmId: String? = null,
-        expectedTriggerAtMs: Long? = null
+        expectedTriggerAtMs: Long? = null,
+        expectedCacheGeneration: Long? = null,
+        authoritativeFetchGeneration: Long? = null,
+        expectedScheduleVersion: Long? = null
     ): Boolean {
         val sharedPreferences =
             context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         return clearSharedAlarmCacheKeysFromPrefs(
             sharedPreferences = sharedPreferences,
             expectedAlarmId = expectedAlarmId,
-            expectedTriggerAtMs = expectedTriggerAtMs
+            expectedTriggerAtMs = expectedTriggerAtMs,
+            expectedCacheGeneration = expectedCacheGeneration,
+            authoritativeFetchGeneration = authoritativeFetchGeneration,
+            expectedScheduleVersion = expectedScheduleVersion
         )
     }
 
@@ -1363,12 +1644,37 @@ object AlarmUtils {
     internal fun clearSharedAlarmCacheKeysFromPrefs(
         sharedPreferences: android.content.SharedPreferences,
         expectedAlarmId: String? = null,
-        expectedTriggerAtMs: Long? = null
+        expectedTriggerAtMs: Long? = null,
+        expectedCacheGeneration: Long? = null,
+        authoritativeFetchGeneration: Long? = null,
+        expectedScheduleVersion: Long? = null
     ): Boolean {
         synchronized(sharedCacheLock) {
+            if (expectedCacheGeneration != null) {
+                val currentGen =
+                    sharedPreferences.getLong(PREF_SHARED_ALARM_CACHE_GENERATION, 0L)
+                if (currentGen != expectedCacheGeneration) {
+                    logDebug(
+                        "Skipping shared alarm cache clear; expected cacheGen=$expectedCacheGeneration, current=$currentGen"
+                    )
+                    return false
+                }
+            }
             val cachedId = sharedPreferences.getString("flutter.shared_alarm_id", "") ?: ""
             if (!expectedAlarmId.isNullOrEmpty() && cachedId.isNotEmpty() && cachedId != expectedAlarmId) {
                 logDebug("Skipping shared alarm cache clear for $expectedAlarmId; cache holds $cachedId")
+                return false
+            }
+            val cachedScheduleVersion =
+                sharedPreferences.getLong(PREF_SHARED_ALARM_SCHEDULE_REVISION, -1L)
+            if (cachedScheduleVersion > 0L &&
+                expectedScheduleVersion != null &&
+                expectedScheduleVersion > 0L &&
+                expectedScheduleVersion < cachedScheduleVersion
+            ) {
+                logDebug(
+                    "Skipping shared alarm cache clear for $expectedAlarmId; expected version=$expectedScheduleVersion, cache holds $cachedScheduleVersion"
+                )
                 return false
             }
             if (expectedTriggerAtMs != null && expectedTriggerAtMs > 0L) {
@@ -1399,6 +1705,8 @@ object AlarmUtils {
             editor.remove(PREF_SHARED_ALARM_FCM_RESCHEDULED)
             editor.remove(PREF_SHARED_ALARM_NATIVE_SYNC_STATE)
             editor.remove(PREF_SHARED_ALARM_FCM_ARMED_AT_MS)
+            editor.remove(PREF_SHARED_ALARM_ARMED_FETCH_GEN)
+            editor.remove(PREF_SHARED_ALARM_SCHEDULE_REVISION)
             editor.remove(PREF_SHARED_ALARM_USER_ID)
             editor.remove("flutter.shared_alarm_activity")
             editor.remove("flutter.shared_alarm_location")
@@ -1407,6 +1715,25 @@ object AlarmUtils {
             editor.remove("flutter.shared_alarm_weather")
             editor.remove("flutter.shared_alarm_weather_types")
             editor.remove("flutter.shared_alarm_weather_condition")
+            val targetIdForReset = expectedAlarmId?.takeIf { it.isNotEmpty() } ?: cachedId
+            if (authoritativeFetchGeneration != null && authoritativeFetchGeneration > 0L) {
+                val prevClearGen =
+                    sharedPreferences.getLong(PREF_SHARED_ALARM_LAST_CLEAR_FETCH_GEN, 0L)
+                if (authoritativeFetchGeneration > prevClearGen) {
+                    editor.putLong(PREF_SHARED_ALARM_LAST_CLEAR_FETCH_GEN, authoritativeFetchGeneration)
+                }
+                if (targetIdForReset.isNotEmpty()) {
+                    writeAlarmFetchWatermark(
+                        sharedPreferences,
+                        editor,
+                        targetIdForReset,
+                        authoritativeFetchGeneration
+                    )
+                }
+            } else if (targetIdForReset.isNotEmpty()) {
+                removeAlarmFetchWatermark(sharedPreferences, editor, targetIdForReset)
+            }
+            bumpSharedCacheGeneration(sharedPreferences, editor)
             editor.apply()
             return true
         }
@@ -1417,10 +1744,10 @@ object AlarmUtils {
         alarmID: String,
         isSharedAlarm: Boolean,
         scheduledTriggerAtMs: Long = -1L
-    ) {
-        if (alarmID.isEmpty()) return
-        try {
-            synchronized(pendingIgnoredLock) {
+    ): Boolean {
+        if (alarmID.isEmpty()) return false
+        return try {
+            val persisted = synchronized(pendingIgnoredLock) {
                 val sharedPreferences =
                     context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
                 val existingRaw = sharedPreferences.getString(PREF_PENDING_IGNORED_ALARMS, "[]") ?: "[]"
@@ -1440,7 +1767,9 @@ object AlarmUtils {
                         break
                     }
                 }
-                if (!alreadyQueued) {
+                if (alreadyQueued) {
+                    true
+                } else {
                     val entry = JSONObject().apply {
                         put("alarmID", alarmID)
                         put("isSharedAlarm", isSharedAlarm)
@@ -1453,13 +1782,17 @@ object AlarmUtils {
                         .commit()
                 }
             }
-            MainActivity.notifyAlarmIgnoredInBackground(
-                alarmID = alarmID,
-                isSharedAlarm = isSharedAlarm,
-                scheduledTriggerAtMs = scheduledTriggerAtMs
-            )
+            if (persisted) {
+                MainActivity.notifyAlarmIgnoredInBackground(
+                    alarmID = alarmID,
+                    isSharedAlarm = isSharedAlarm,
+                    scheduledTriggerAtMs = scheduledTriggerAtMs
+                )
+            }
+            persisted
         } catch (e: Exception) {
             Log.e("AlarmUtils", "Failed recording ignored alarm $alarmID: ${e.message}")
+            false
         }
     }
 
@@ -1536,6 +1869,7 @@ object AlarmUtils {
 
     internal fun executeAlarmRegistration(
         register: () -> Unit,
+        onRegisteredAction: () -> Unit = {},
         onRegisteredDiagnostic: () -> Unit = {},
         onFailureDiagnostic: (Exception) -> Unit = {}
     ): Boolean {
@@ -1547,6 +1881,11 @@ object AlarmUtils {
             } catch (_: Exception) {
             }
             return false
+        }
+        try {
+            onRegisteredAction()
+        } catch (e: Exception) {
+            logDebug("Post-registration action failed: ${e.message}")
         }
         try {
             onRegisteredDiagnostic()
@@ -1606,6 +1945,29 @@ object AlarmUtils {
             MainActivity.REQUEST_CODE_LOCAL_ALARM
         }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+            val secErr = SecurityException("SCHEDULE_EXACT_ALARM permission not granted")
+            try {
+                Log.e("AlarmUtils", "Error scheduling $alarmType alarm: ${secErr.message}")
+                logdbHelper.insertLog(
+                    "Failed to schedule ${alarmType.uppercase()} ALARM - Error: ${secErr.message}",
+                    status = LogDatabaseHelper.Status.ERROR,
+                    type = LogDatabaseHelper.LogType.NORMAL,
+                    hasRung = 0,
+                    alarmID = alarmID
+                )
+                logdbHelper.insertLog(
+                    "System error during $alarmType alarm scheduling: ${secErr.message}",
+                    status = LogDatabaseHelper.Status.ERROR,
+                    type = LogDatabaseHelper.LogType.DEV,
+                    hasRung = 0,
+                    alarmID = alarmID
+                )
+            } catch (_: Exception) {
+            }
+            return false
+        }
+
         val pendingIntent = PendingIntent.getBroadcast(
             context,
             requestCode,
@@ -1627,6 +1989,11 @@ object AlarmUtils {
                         triggerAtMillis,
                         pendingIntent
                     )
+                }
+            },
+            onRegisteredAction = {
+                if (isActivity == 1) {
+                    scheduleActivityMonitoring(context, alarmManager, isShared, triggerAtMillis)
                 }
             },
             onRegisteredDiagnostic = {
@@ -1654,9 +2021,6 @@ object AlarmUtils {
                     hasRung = 0,
                     alarmID = alarmID
                 )
-                if (isActivity == 1) {
-                    scheduleActivityMonitoring(context, alarmManager, isShared, triggerAtMillis)
-                }
             },
             onFailureDiagnostic = { e ->
                 Log.e("AlarmUtils", "Error scheduling $alarmType alarm: ${e.message}")
@@ -1790,20 +2154,28 @@ object AlarmUtils {
             Log.d("AlarmUtils", "Activity monitoring for $alarmType alarm scheduled for ${Date(activityCheckTime)}")
             
             // Log activity monitoring scheduling (DEV only)
-            logdbHelper.insertLog(
-                "Activity monitoring scheduled for $alarmType alarm (15 min before trigger)",
-                status = LogDatabaseHelper.Status.SUCCESS,
-                type = LogDatabaseHelper.LogType.DEV,
-                hasRung = 0
-            )
+            try {
+                logdbHelper.insertLog(
+                    "Activity monitoring scheduled for $alarmType alarm (15 min before trigger)",
+                    status = LogDatabaseHelper.Status.SUCCESS,
+                    type = LogDatabaseHelper.LogType.DEV,
+                    hasRung = 0
+                )
+            } catch (logErr: Exception) {
+                Log.w("AlarmUtils", "Failed logging activity monitoring success: ${logErr.message}")
+            }
         } catch (e: Exception) {
             Log.e("AlarmUtils", "Error scheduling activity monitoring: ${e.message}")
-            logdbHelper.insertLog(
-                "Failed to schedule activity monitoring: ${e.message}",
-                status = LogDatabaseHelper.Status.ERROR,
-                type = LogDatabaseHelper.LogType.DEV,
-                hasRung = 0
-            )
+            try {
+                logdbHelper.insertLog(
+                    "Failed to schedule activity monitoring: ${e.message}",
+                    status = LogDatabaseHelper.Status.ERROR,
+                    type = LogDatabaseHelper.LogType.DEV,
+                    hasRung = 0
+                )
+            } catch (logErr: Exception) {
+                Log.w("AlarmUtils", "Failed logging activity monitoring error: ${logErr.message}")
+            }
         }
     }
     

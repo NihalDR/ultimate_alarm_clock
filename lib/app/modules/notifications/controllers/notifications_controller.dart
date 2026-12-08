@@ -89,6 +89,74 @@ class NotificationsController extends GetxController {
     await IsarDb.addAlarm(alarm);
   }
 
+  final Map<String, bool> _acceptedInvitationScheduled = <String, bool>{};
+
+  static String invitationKey(Map<dynamic, dynamic> notification) {
+    final owner = notification['owner']?.toString() ?? '';
+    final type = notification['type']?.toString() ?? '';
+    final target =
+        (notification['AlarmName'] ?? notification['profileName'] ?? '')
+            .toString();
+    return '$owner|$type|$target';
+  }
+
+  Future<
+      ({
+        bool accepted,
+        bool alarmScheduled,
+        bool removed,
+        Object? removeError,
+      })> acceptOrRetryRemoveInvitation({
+    required Map<dynamic, dynamic> notification,
+    required bool isAlarm,
+    Future<SharedAlarmAcceptanceOutcome> Function(
+      String owner,
+      String alarmName,
+    )? acceptAlarmFn,
+    Future<void> Function(String owner, String profileName)? importProfileFn,
+    Future<void> Function(dynamic notification)? removeItemFn,
+  }) async {
+    final key = invitationKey(notification);
+    bool alarmScheduled;
+    if (_acceptedInvitationScheduled.containsKey(key)) {
+      alarmScheduled = _acceptedInvitationScheduled[key]!;
+    } else {
+      if (isAlarm) {
+        final acceptance = await (acceptAlarmFn ?? acceptSharedALarm)(
+          notification['owner'],
+          notification['AlarmName'],
+        );
+        alarmScheduled = acceptance.scheduled;
+      } else {
+        await (importProfileFn ?? importProfile)(
+          notification['owner'],
+          notification['profileName'],
+        );
+        alarmScheduled = true;
+      }
+      _acceptedInvitationScheduled[key] = alarmScheduled;
+    }
+
+    try {
+      await (removeItemFn ?? FirestoreDb.removeItem)(notification);
+      _acceptedInvitationScheduled.remove(key);
+      return (
+        accepted: true,
+        alarmScheduled: alarmScheduled,
+        removed: true,
+        removeError: null,
+      );
+    } catch (e) {
+      debugPrint('⚠️ Accepted invitation but failed to remove item: $e');
+      return (
+        accepted: true,
+        alarmScheduled: alarmScheduled,
+        removed: false,
+        removeError: e,
+      );
+    }
+  }
+
   Future<SharedAlarmAcceptanceOutcome> acceptSharedALarm(
     String alarmOwnerId,
     String alarmId,
@@ -141,15 +209,26 @@ class NotificationsController extends GetxController {
     required Future<void> Function() requestRefresh,
     String? userId,
   }) async {
-    final rawOutcome = await invokeScheduleAlarm(
-      HomeController.buildNativeScheduleArguments(
-        alarm,
-        intervalToAlarm,
-        isShared: true,
-        scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
-        userId: userId,
-      ),
-    );
+    dynamic rawOutcome;
+    try {
+      rawOutcome = await invokeScheduleAlarm(
+        HomeController.buildNativeScheduleArguments(
+          alarm,
+          intervalToAlarm,
+          isShared: true,
+          scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
+          userId: userId,
+        ),
+      );
+    } catch (e) {
+      unawaited(requestRefresh());
+      return (
+        scheduled: false,
+        staleDiscarded: false,
+        blockedNewerNative: false,
+        error: e.toString(),
+      );
+    }
     final outcome = HomeController.parseScheduleAlarmOutcome(rawOutcome);
     if (!outcome.isArmed) {
       unawaited(requestRefresh());

@@ -625,13 +625,19 @@ class HomeController extends GetxController {
                 }
               } else {
                 debugPrint('⏰ Updated shared alarm time is in the past, clearing cache');
-                clearSharedAlarmCache(alarmId: updatedAlarm.firestoreId);
+                clearSharedAlarmCache(
+                  alarmId: updatedAlarm.firestoreId,
+                  expectedScheduleVersion: updatedAlarm.scheduleVersion,
+                );
               }
             } else {
               debugPrint('❌ Updated alarm is disabled, dismissed, or not shared, clearing cache');
               if (!updatedAlarm.isEnabled ||
                   lastScheduledAlarmId == updatedAlarm.firestoreId) {
-                clearSharedAlarmCache(alarmId: updatedAlarm.firestoreId);
+                clearSharedAlarmCache(
+                  alarmId: updatedAlarm.firestoreId,
+                  expectedScheduleVersion: updatedAlarm.scheduleVersion,
+                );
               }
               if (isDismissedByCurrentUser) {
                 refreshTimer = true;
@@ -649,6 +655,35 @@ class HomeController extends GetxController {
   }
 
   
+  static int _fallbackSharedFetchSeq = 0;
+
+  Future<({int? cacheGeneration, int? fcmArmGeneration, int fetchGeneration})>
+      _captureSharedFetchBaseline({bool reserveFetchSeq = true}) async {
+    try {
+      final raw = await alarmChannel.invokeMethod<dynamic>(
+        'getSharedAlarmCacheState',
+        {'reserveFetchSeq': reserveFetchSeq},
+      );
+      if (raw is Map) {
+        final cacheGen = (raw['cacheGeneration'] as num?)?.toInt();
+        final fcmGen = (raw['fcmArmGeneration'] as num?)?.toInt();
+        final fetchGen = (raw['fetchGeneration'] as num?)?.toInt();
+        return (
+          cacheGeneration: cacheGen,
+          fcmArmGeneration: fcmGen,
+          fetchGeneration: (fetchGen != null && fetchGen > 0)
+              ? fetchGen
+              : ++_fallbackSharedFetchSeq,
+        );
+      }
+    } catch (_) {}
+    return (
+      cacheGeneration: null,
+      fcmArmGeneration: null,
+      fetchGeneration: ++_fallbackSharedFetchSeq,
+    );
+  }
+
   Future<void> forceRefreshSharedAlarms({
     bool preferServerFetch = true,
   }) async {
@@ -657,7 +692,8 @@ class HomeController extends GetxController {
     try {
       debugPrint('🔄 Force refreshing shared alarms from Firestore...');
 
-      int? authoritativeServerFetchStartedAtMs;
+      final fetchBaseline = await _captureSharedFetchBaseline();
+      bool serverFetchSucceeded = false;
       QuerySnapshot sharedAlarmsSnapshot;
       final query = FirebaseFirestore.instance
           .collection('sharedAlarms')
@@ -668,10 +704,9 @@ class HomeController extends GetxController {
           .where('isEnabled', isEqualTo: true);
       if (preferServerFetch) {
         try {
-          final fetchStartedAtMs = DateTime.now().millisecondsSinceEpoch;
           sharedAlarmsSnapshot =
               await query.get(const GetOptions(source: Source.server));
-          authoritativeServerFetchStartedAtMs = fetchStartedAtMs;
+          serverFetchSucceeded = true;
         } catch (e) {
           debugPrint(
             '⚠️ Server fetch unavailable during shared refresh ($e); falling back to local cache',
@@ -687,9 +722,13 @@ class HomeController extends GetxController {
       );
 
       if (sharedAlarmsSnapshot.docs.isEmpty) {
-        if (authoritativeServerFetchStartedAtMs != null || !preferServerFetch) {
+        if (serverFetchSucceeded || !preferServerFetch) {
           debugPrint('❌ No shared alarms found, clearing cache');
-          await clearSharedAlarmCache();
+          await clearSharedAlarmCache(
+            expectedCacheGeneration: fetchBaseline.cacheGeneration,
+            authoritativeFetchGeneration:
+                serverFetchSucceeded ? fetchBaseline.fetchGeneration : null,
+          );
         }
         return;
       }
@@ -753,19 +792,24 @@ class HomeController extends GetxController {
         await scheduleAlarmIfNeeded(
           latestSharedAlarm,
           true,
-          authoritativeServerFetchStartedAtMs:
-              authoritativeServerFetchStartedAtMs,
+          authoritativeFetchFcmArmGen:
+              serverFetchSucceeded ? fetchBaseline.fcmArmGeneration : null,
+          authoritativeFetchGeneration:
+              serverFetchSucceeded ? fetchBaseline.fetchGeneration : null,
           triggerRefreshOnBlocked: false,
         );
 
         refreshTimer = true;
         refreshUpcomingAlarms();
-      } else if (authoritativeServerFetchStartedAtMs != null ||
-          !preferServerFetch) {
+      } else if (serverFetchSucceeded || !preferServerFetch) {
         debugPrint(
           '⏰ No valid shared alarms found or all are in the past, clearing cache',
         );
-        await clearSharedAlarmCache();
+        await clearSharedAlarmCache(
+          expectedCacheGeneration: fetchBaseline.cacheGeneration,
+          authoritativeFetchGeneration:
+              serverFetchSucceeded ? fetchBaseline.fetchGeneration : null,
+        );
       }
     } catch (e) {
       debugPrint('❌ Error force refreshing shared alarms: $e');
@@ -777,7 +821,8 @@ class HomeController extends GetxController {
     AlarmModel sharedAlarm,
     int intervalToAlarm, {
     int? scheduledTriggerAtMs,
-    int? authoritativeServerFetchStartedAtMs,
+    int? authoritativeFetchFcmArmGen,
+    int? authoritativeFetchGeneration,
     String? userId,
   }) {
     final hasRepeatDays = sharedAlarm.days.any((day) => day);
@@ -804,10 +849,14 @@ class HomeController extends GetxController {
       'intervalToAlarm': intervalToAlarm,
       if (scheduledTriggerAtMs != null && scheduledTriggerAtMs > 0)
         'scheduledTriggerAtMs': scheduledTriggerAtMs,
-      if (authoritativeServerFetchStartedAtMs != null &&
-          authoritativeServerFetchStartedAtMs > 0)
-        'authoritativeServerFetchStartedAtMs':
-            authoritativeServerFetchStartedAtMs,
+      if (authoritativeFetchFcmArmGen != null)
+        'authoritativeFetchFcmArmGen': authoritativeFetchFcmArmGen,
+      if (authoritativeFetchGeneration != null &&
+          authoritativeFetchGeneration > 0)
+        'authoritativeFetchGeneration': authoritativeFetchGeneration,
+      if (sharedAlarm.scheduleVersion != null &&
+          sharedAlarm.scheduleVersion! > 0)
+        'scheduleVersion': sharedAlarm.scheduleVersion,
       if (userId != null && userId.isNotEmpty) 'userId': userId,
       'isActivityEnabled': sharedAlarm.isActivityEnabled,
       'isLocationEnabled': sharedAlarm.isLocationEnabled,
@@ -835,7 +884,8 @@ class HomeController extends GetxController {
     int intervalToAlarm, {
     required bool isShared,
     int? scheduledTriggerAtMs,
-    int? authoritativeServerFetchStartedAtMs,
+    int? authoritativeFetchFcmArmGen,
+    int? authoritativeFetchGeneration,
     String? userId,
   }) {
     final alarmId = isShared ? (alarm.firestoreId ?? '') : alarm.alarmID;
@@ -867,11 +917,16 @@ class HomeController extends GetxController {
       'intervalToAlarm': intervalToAlarm,
       if (scheduledTriggerAtMs != null && scheduledTriggerAtMs > 0)
         'scheduledTriggerAtMs': scheduledTriggerAtMs,
+      if (isShared && authoritativeFetchFcmArmGen != null)
+        'authoritativeFetchFcmArmGen': authoritativeFetchFcmArmGen,
       if (isShared &&
-          authoritativeServerFetchStartedAtMs != null &&
-          authoritativeServerFetchStartedAtMs > 0)
-        'authoritativeServerFetchStartedAtMs':
-            authoritativeServerFetchStartedAtMs,
+          authoritativeFetchGeneration != null &&
+          authoritativeFetchGeneration > 0)
+        'authoritativeFetchGeneration': authoritativeFetchGeneration,
+      if (isShared &&
+          alarm.scheduleVersion != null &&
+          alarm.scheduleVersion! > 0)
+        'scheduleVersion': alarm.scheduleVersion,
       if (isShared && userId != null && userId.isNotEmpty) 'userId': userId,
       'location': alarm.location,
       'weatherTypes': jsonEncode(alarm.weatherTypes),
@@ -897,7 +952,8 @@ class HomeController extends GetxController {
     AlarmModel sharedAlarm,
     int intervalToAlarm, {
     int? scheduledTriggerAtMs,
-    int? authoritativeServerFetchStartedAtMs,
+    int? authoritativeFetchFcmArmGen,
+    int? authoritativeFetchGeneration,
     String? userId,
   }) async {
     try {
@@ -907,8 +963,8 @@ class HomeController extends GetxController {
           sharedAlarm,
           intervalToAlarm,
           scheduledTriggerAtMs: scheduledTriggerAtMs,
-          authoritativeServerFetchStartedAtMs:
-              authoritativeServerFetchStartedAtMs,
+          authoritativeFetchFcmArmGen: authoritativeFetchFcmArmGen,
+          authoritativeFetchGeneration: authoritativeFetchGeneration,
           userId: userId ?? userModel.value?.id,
         ),
       );
@@ -922,12 +978,22 @@ class HomeController extends GetxController {
   Future<void> clearSharedAlarmCache({
     String? alarmId,
     int? scheduledTriggerAtMs,
+    int? expectedCacheGeneration,
+    int? authoritativeFetchGeneration,
+    int? expectedScheduleVersion,
   }) async {
     try {
       final args = <String, dynamic>{
         if (alarmId != null && alarmId.isNotEmpty) 'alarmID': alarmId,
         if (scheduledTriggerAtMs != null && scheduledTriggerAtMs > 0)
           'scheduledTriggerAtMs': scheduledTriggerAtMs,
+        if (expectedCacheGeneration != null)
+          'expectedCacheGeneration': expectedCacheGeneration,
+        if (authoritativeFetchGeneration != null &&
+            authoritativeFetchGeneration > 0)
+          'authoritativeFetchGeneration': authoritativeFetchGeneration,
+        if (expectedScheduleVersion != null && expectedScheduleVersion > 0)
+          'expectedScheduleVersion': expectedScheduleVersion,
       };
       await alarmChannel.invokeMethod(
         'clearSharedAlarmCache',
@@ -944,6 +1010,7 @@ class HomeController extends GetxController {
   void _scheduleLocalDisableRetry(
     AlarmModel targetAlarm, {
     required bool repairSqliteOnly,
+    int? expectedMutationGeneration,
     int remainingAttempts = 2,
     Future<void> Function()? onSettled,
   }) {
@@ -954,11 +1021,12 @@ class HomeController extends GetxController {
       final retryOutcome = await IsarDb.retryDisableLocalAlarm(
         targetAlarm,
         repairSqliteOnly: repairSqliteOnly,
+        expectedMutationGeneration: expectedMutationGeneration,
       );
       if (retryOutcome.isarCommitted ||
           retryOutcome.persisted ||
           retryOutcome.conflicted) {
-        clearPendingIgnoredLocalAlarm(targetAlarm.alarmID);
+        clearPendingIgnoredLocalAlarmIfMatching(targetAlarm);
       }
       if (retryOutcome.persisted || retryOutcome.conflicted) {
         if (onSettled != null) {
@@ -970,6 +1038,7 @@ class HomeController extends GetxController {
       _scheduleLocalDisableRetry(
         targetAlarm,
         repairSqliteOnly: retryOutcome.isarCommitted,
+        expectedMutationGeneration: expectedMutationGeneration,
         remainingAttempts: remainingAttempts - 1,
         onSettled: onSettled,
       );
@@ -1047,16 +1116,17 @@ class HomeController extends GetxController {
         if (!outcome.isarCommitted) {
           markPendingIgnoredLocalAlarm(targetAlarm);
         } else {
-          clearPendingIgnoredLocalAlarm(targetAlarm.alarmID);
+          clearPendingIgnoredLocalAlarmIfMatching(targetAlarm);
         }
         _scheduleLocalDisableRetry(
           targetAlarm,
           repairSqliteOnly: outcome.isarCommitted,
+          expectedMutationGeneration: outcome.mutationGeneration,
           onSettled: onRetrySettled,
         );
         return targetId.isNotEmpty ? targetId : null;
       }
-      clearPendingIgnoredLocalAlarm(targetAlarm.alarmID);
+      clearPendingIgnoredLocalAlarmIfMatching(targetAlarm);
       return null;
     }
 
@@ -1836,7 +1906,8 @@ class HomeController extends GetxController {
   Future<void> scheduleAlarmIfNeeded(
     AlarmModel alarm,
     bool isShared, {
-    int? authoritativeServerFetchStartedAtMs,
+    int? authoritativeFetchFcmArmGen,
+    int? authoritativeFetchGeneration,
     bool triggerRefreshOnBlocked = true,
   }) async {
     if (!alarm.isEnabled) {
@@ -1893,10 +1964,13 @@ class HomeController extends GetxController {
           {
             'alarmID': alarmId,
             'scheduledTriggerAtMs': nextOccurrence.millisecondsSinceEpoch,
-            if (authoritativeServerFetchStartedAtMs != null &&
-                authoritativeServerFetchStartedAtMs > 0)
-              'authoritativeServerFetchStartedAtMs':
-                  authoritativeServerFetchStartedAtMs,
+            if (authoritativeFetchFcmArmGen != null)
+              'authoritativeFetchFcmArmGen': authoritativeFetchFcmArmGen,
+            if (authoritativeFetchGeneration != null &&
+                authoritativeFetchGeneration > 0)
+              'authoritativeFetchGeneration': authoritativeFetchGeneration,
+            if (alarm.scheduleVersion != null && alarm.scheduleVersion! > 0)
+              'scheduleVersion': alarm.scheduleVersion,
           },
         );
         final resyncState = parseNativeSharedResync(rawResync);
@@ -1964,8 +2038,8 @@ class HomeController extends GetxController {
           intervalToAlarm,
           isShared: isShared,
           scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
-          authoritativeServerFetchStartedAtMs:
-              authoritativeServerFetchStartedAtMs,
+          authoritativeFetchFcmArmGen: authoritativeFetchFcmArmGen,
+          authoritativeFetchGeneration: authoritativeFetchGeneration,
           userId: userModel.value?.id,
         ),
       );
@@ -2557,6 +2631,18 @@ class HomeController extends GetxController {
   void clearPendingIgnoredLocalAlarm(String? alarmId) {
     if (alarmId == null || alarmId.isEmpty) return;
     _pendingIgnoredLocalAlarms.remove(alarmId);
+  }
+
+  /// Clears a pending ignored-local exclusion only if it still matches
+  /// [targetAlarm], preserving newer edits made for the same alarm ID.
+  bool clearPendingIgnoredLocalAlarmIfMatching(AlarmModel targetAlarm) {
+    final pending = _pendingIgnoredLocalAlarms[targetAlarm.alarmID];
+    if (pending != null &&
+        Utils.hasMatchingAlarmSchedule(pending, targetAlarm)) {
+      clearPendingIgnoredLocalAlarm(targetAlarm.alarmID);
+      return true;
+    }
+    return false;
   }
 
   bool isIgnoredLocalAlarmBlocked(AlarmModel alarm) {

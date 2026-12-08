@@ -90,6 +90,8 @@ class AlarmModel {
   bool memberOffsetBefore = true;
   @ignore
   List<Map>? offsetDetails;
+  @ignore
+  int? scheduleVersion;
 
   AlarmModel(
       {this.firestoreId,
@@ -158,7 +160,8 @@ class AlarmModel {
       this.targetAlarmDate,
       this.mainTargetAlarmTime,
       this.mainTargetAlarmDate,
-      this.targetShiftedInstant});
+      this.targetShiftedInstant,
+      this.scheduleVersion});
 
   AlarmModel.fromDocumentSnapshot({
     required firestore.DocumentSnapshot documentSnapshot,
@@ -282,6 +285,7 @@ class AlarmModel {
     targetTimezoneOffset = _asInt(data['targetTimezoneOffset'], 0);
     smartControlCombinationType =
         _asInt(data['smartControlCombinationType'], 0);
+    scheduleVersion = _asNullableInt(data['scheduleVersion']);
     final normalizedTargetTime = TimezoneUtils.normalizeTargetTimeString(
       data['targetAlarmTime']?.toString(),
     );
@@ -590,6 +594,7 @@ class AlarmModel {
     targetTimezoneOffset = _asInt(data['targetTimezoneOffset'], 0);
     smartControlCombinationType =
         _asInt(data['smartControlCombinationType'], 0);
+    scheduleVersion = _asNullableInt(data['scheduleVersion']);
     final mapTargetTime = TimezoneUtils.normalizeTargetTimeString(
       data['targetAlarmTime']?.toString(),
     );
@@ -720,6 +725,13 @@ class AlarmModel {
     if (value is int) return value;
     if (value is num) return value.toInt();
     return fallback;
+  }
+
+  static int? _asNullableInt(dynamic value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim());
+    return null;
   }
 
   static double _asDouble(dynamic value, double fallback) {

@@ -315,9 +315,9 @@ class AddOrUpdateAlarmController extends GetxController {
       );
     } else {
       final storedAlarmTime =
-          TimezoneUtils.parseTargetTimeOfDay(alarmRecord.value.alarmTime);
+          Utils.tryParseTimeOfDay(alarmRecord.value.alarmTime, allowSeconds: true);
       final storedMainTime =
-          TimezoneUtils.parseTargetTimeOfDay(alarmRecord.value.mainAlarmTime);
+          Utils.tryParseTimeOfDay(alarmRecord.value.mainAlarmTime, allowSeconds: true);
       final effectiveLocalTime = storedAlarmTime ?? storedMainTime;
       if (effectiveLocalTime == null) {
         debugPrint(
@@ -1432,25 +1432,26 @@ class AddOrUpdateAlarmController extends GetxController {
       note.value = alarmRecord.value.note;
       showMotivationalQuote.value = alarmRecord.value.showMotivationalQuote;
 
-      sharedUserIds.value = alarmRecord.value.sharedUserIds!;
+      sharedUserIds.value = alarmRecord.value.sharedUserIds ?? [];
       // Reinitializing all values here
-      selectedTime.value = Utils.timeOfDayToDateTime(
-        Utils.stringToTimeOfDay(alarmRecord.value.alarmTime),
-      );
-      hours.value = selectedTime.value.hour;
-      minutes.value = selectedTime.value.minute;
+      final parsedInitialTime = resolveInitialTimeForRecord(alarmRecord.value);
+      if (parsedInitialTime != null) {
+        selectedTime.value = Utils.timeOfDayToDateTime(parsedInitialTime);
+        hours.value = selectedTime.value.hour;
+        minutes.value = selectedTime.value.minute;
 
-      if (settingsController.is24HrsEnabled.value == false) {
-        if (selectedTime.value.hour == 0) {
-          hours.value = 12;
-          meridiemIndex.value = 0;
-        } else if (selectedTime.value.hour == 12) {
-          meridiemIndex.value = 1;
-        } else if (selectedTime.value.hour > 12) {
-          hours.value = selectedTime.value.hour - 12;
-          meridiemIndex.value = 1;
-        } else {
-          meridiemIndex.value = 0;
+        if (settingsController.is24HrsEnabled.value == false) {
+          if (selectedTime.value.hour == 0) {
+            hours.value = 12;
+            meridiemIndex.value = 0;
+          } else if (selectedTime.value.hour == 12) {
+            meridiemIndex.value = 1;
+          } else if (selectedTime.value.hour > 12) {
+            hours.value = selectedTime.value.hour - 12;
+            meridiemIndex.value = 1;
+          } else {
+            meridiemIndex.value = 0;
+          }
         }
       }
       repeatDays.value = alarmRecord.value.days;
@@ -1781,6 +1782,36 @@ class AddOrUpdateAlarmController extends GetxController {
     inputMinutesController.dispose();
   }
 
+  static TimeOfDay? resolveInitialTimeForRecord(AlarmModel record) {
+    return Utils.tryParseTimeOfDay(record.alarmTime, allowSeconds: true) ??
+        Utils.tryParseTimeOfDay(record.mainAlarmTime, allowSeconds: true) ??
+        TimezoneUtils.parseTargetTimeOfDay(
+          record.mainTargetAlarmTime ?? record.targetAlarmTime,
+        );
+  }
+
+  static ({String alarmDate, String? mainAlarmDate}) resolvePersistedSharedDates({
+    required bool isSharedAlarmEnabled,
+    required bool hasRepeatDays,
+    required bool sharedRingOn,
+    required DateTime baseDate,
+    required DateTime effectiveDate,
+  }) {
+    final clearUndatedSharedDates =
+        isSharedAlarmEnabled && hasRepeatDays && !sharedRingOn;
+    final alarmDate = clearUndatedSharedDates
+        ? ''
+        : ((isSharedAlarmEnabled && !sharedRingOn)
+            ? baseDate.toString().substring(0, 11)
+            : effectiveDate.toString().substring(0, 11));
+    final mainAlarmDate = isSharedAlarmEnabled
+        ? (clearUndatedSharedDates
+            ? ''
+            : baseDate.toString().substring(0, 11))
+        : null;
+    return (alarmDate: alarmDate, mainAlarmDate: mainAlarmDate);
+  }
+
   AlarmModel updatedAlarmModel({DateTime? now}) {
     String ownerId = '';
     String ownerName = '';
@@ -1800,6 +1831,14 @@ class AddOrUpdateAlarmController extends GetxController {
     final currentNow = now ?? DateTime.now();
     final persistence = resolvePersistenceSchedule(now: currentNow);
     final sharedRingOn = isFutureDate.value || persistence.baseRingOn;
+    final hasRepeatDays = repeatDays.any((day) => day);
+    final persistedDates = resolvePersistedSharedDates(
+      isSharedAlarmEnabled: isSharedAlarmEnabled.value,
+      hasRepeatDays: hasRepeatDays,
+      sharedRingOn: sharedRingOn,
+      baseDate: persistence.baseDate,
+      effectiveDate: persistence.date,
+    );
     final targetStorage = TimezoneUtils.resolveTargetStorageFields(
       selectedTime: selectedTime.value,
       selectedDate: selectedDate.value,
@@ -1868,12 +1907,8 @@ class AddOrUpdateAlarmController extends GetxController {
       note: note.value,
       showMotivationalQuote: showMotivationalQuote.value,
       activityMonitor: isActivityMonitorenabled.value,
-      alarmDate: (isSharedAlarmEnabled.value && !sharedRingOn)
-          ? persistence.baseDate.toString().substring(0, 11)
-          : persistence.date.toString().substring(0, 11),
-      mainAlarmDate: isSharedAlarmEnabled.value
-          ? persistence.baseDate.toString().substring(0, 11)
-          : null,
+      alarmDate: persistedDates.alarmDate,
+      mainAlarmDate: persistedDates.mainAlarmDate,
       mainRingOn: isSharedAlarmEnabled.value ? sharedRingOn : null,
       profile: homeController.selectedProfile.value,
       isGuardian: isGuardian.value,
@@ -1893,6 +1928,7 @@ class AddOrUpdateAlarmController extends GetxController {
       smartControlCombinationType: smartControlCombinationType.value,
       targetAlarmTime: targetStorage.targetAlarmTime,
       targetAlarmDate: targetStorage.targetAlarmDate,
+      scheduleVersion: alarmRecord.value.scheduleVersion,
     );
   }
 

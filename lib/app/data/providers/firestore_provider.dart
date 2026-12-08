@@ -691,61 +691,7 @@ class FirestoreDb {
       return null;
     }
     final row = Map<String, dynamic>.from(rows.first);
-    final template = AlarmModel(
-      alarmTime: '00:00',
-      minutesSinceMidnight: 0,
-      alarmID: '',
-      ownerId: '',
-      ownerName: '',
-      lastEditedUserId: '',
-      mutexLock: false,
-      days: List<bool>.filled(7, false),
-      intervalToAlarm: 0,
-      isActivityEnabled: false,
-      locationConditionType: 2,
-      isLocationEnabled: false,
-      isSharedAlarmEnabled: true,
-      isWeatherEnabled: false,
-      weatherConditionType: 2,
-      activityConditionType: 2,
-      location: '0.0, 0.0',
-      weatherTypes: const [],
-      isMathsEnabled: false,
-      mathsDifficulty: 0,
-      numMathsQuestions: 0,
-      isShakeEnabled: false,
-      shakeTimes: 0,
-      isQrEnabled: false,
-      qrValue: '',
-      isPedometerEnabled: false,
-      numberOfSteps: 0,
-      activityInterval: 0,
-      mainAlarmTime: null,
-      label: '',
-      isOneTime: false,
-      snoozeDuration: 0,
-      gradient: 0,
-      ringtoneName: 'Digital Alarm 1',
-      note: '',
-      deleteAfterGoesOff: false,
-      showMotivationalQuote: false,
-      volMax: 1.0,
-      volMin: 0.0,
-      activityMonitor: 0,
-      ringOn: false,
-      alarmDate: '',
-      profile: 'Default',
-      isGuardian: false,
-      guardianTimer: 0,
-      guardian: '',
-      isCall: false,
-      isSunriseEnabled: false,
-      sunriseDuration: 30,
-      sunriseIntensity: 1.0,
-      sunriseColorScheme: 0,
-    );
-    return template.fromMapSQFlite(row)
-      ..firestoreId = row['firestoreId']?.toString();
+    return AlarmModel.fromMapSQFlite(row);
   }
 
   static Future<({AlarmModel alarm, bool isDismissedForUser})?>

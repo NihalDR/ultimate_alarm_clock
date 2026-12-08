@@ -22,6 +22,19 @@ class SplashScreenController extends GetxController {
   late Rx<AlarmModel> currentlyRingingAlarm =
       homeController.genFakeAlarmModel().obs;
 
+  static bool shouldSkipStaleTrigger({
+    required AlarmModel alarm,
+    required int? scheduledTriggerAtMs,
+  }) {
+    if (scheduledTriggerAtMs == null || scheduledTriggerAtMs <= 0) {
+      return false;
+    }
+    return !Utils.isScheduledTriggerValid(
+      alarm,
+      scheduledTriggerAtMs: scheduledTriggerAtMs,
+    );
+  }
+
   getCurrentlyRingingAlarm({String? triggeredAlarmId}) async {
     AlarmModel _alarmRecord = homeController.genFakeAlarmModel();
     AlarmModel latestAlarm = await IsarDb.getLatestAlarm(
@@ -40,6 +53,7 @@ class SplashScreenController extends GetxController {
       _alarmRecord,
       true,
       excludedAlarmId: excludedAlarmId,
+      isExcluded: homeController.isIgnoredLocalAlarmBlocked,
     );
     final selectedShared =
         await HomeController.selectNextEligibleSharedAlarmCandidate(
@@ -200,15 +214,12 @@ class SplashScreenController extends GetxController {
               return;
             }
 
-            if (isSharedAlarm &&
-                scheduledTriggerAtMs != null &&
-                scheduledTriggerAtMs > 0 &&
-                !Utils.isScheduledTriggerValid(
-                  currentlyRingingAlarm.value,
-                  scheduledTriggerAtMs: scheduledTriggerAtMs,
-                )) {
+            if (shouldSkipStaleTrigger(
+              alarm: currentlyRingingAlarm.value,
+              scheduledTriggerAtMs: scheduledTriggerAtMs,
+            )) {
               debugPrint(
-                'Skipping stale shared alarm trigger ($triggeredAlarmId, triggerAtMs=$scheduledTriggerAtMs)',
+                'Skipping stale ${isSharedAlarm ? "shared" : "local"} alarm trigger ($triggeredAlarmId, triggerAtMs=$scheduledTriggerAtMs)',
               );
               await homeController.refreshUpcomingAlarms();
               Get.offNamed('/bottom-navigation-bar');

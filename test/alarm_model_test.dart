@@ -280,12 +280,18 @@ void main() {
           'timezoneId': 'America/New_York',
           'targetAlarmTime': '14:30',
           'targetAlarmDate': '2026-12-10',
-          'alarmDate': '',
+          'alarmDate': '2026-12-10',
           'ringOn': false,
           'days': List<bool>.filled(7, false),
           'isEnabled': true,
           'isSharedAlarmEnabled': true,
-          'offsetDetails': <String, dynamic>{},
+          'offsetDetails': <String, dynamic>{
+            'user-1': <String, dynamic>{
+              'offsetDuration': 30,
+              'isOffsetBefore': false,
+              'offsettedTime': 'not-a-time',
+            },
+          },
         });
 
         final alarm = AlarmModel.fromDocumentSnapshot(
@@ -295,8 +301,11 @@ void main() {
 
         expect(alarm.isTimezoneEnabled, isTrue);
         expect(alarm.timezoneId, 'America/New_York');
-        expect(alarm.targetAlarmTime, '14:30');
+        expect(alarm.targetAlarmTime, '15:00');
+        expect(alarm.mainTargetAlarmTime, '14:30');
         expect(alarm.targetAlarmDate, '2026-12-10');
+        expect(alarm.memberOffsetMinutes, 30);
+        expect(alarm.memberOffsetBefore, isFalse);
       },
     );
 
@@ -473,6 +482,74 @@ void main() {
         );
         expect(fallback.alarmTime, '06:45');
         expect(fallback.minutesSinceMidnight, 405);
+      },
+    );
+
+    test(
+      'AlarmModel.fromMapSQFlite factory decodes SQLite days mask and restores firestoreId',
+      () {
+        final decoded = AlarmModel.fromMapSQFlite({
+          'firestoreId': 'shared-doc-42',
+          'alarmTime': '07:15',
+          'alarmID': 'local-row-42',
+          'isEnabled': 1,
+          'isLocationEnabled': 0,
+          'locationConditionType': 2,
+          'isSharedAlarmEnabled': 1,
+          'isWeatherEnabled': 0,
+          'weatherConditionType': 2,
+          'activityConditionType': 2,
+          'location': '0.0,0.0',
+          'activityInterval': 0,
+          'minutesSinceMidnight': 435,
+          // Sunday-first SQLite string: Sun=1, Mon=0, Tue=1, Wed..Sat=0
+          'days': '1010000',
+          'weatherTypes': '[]',
+          'isMathsEnabled': 0,
+          'mathsDifficulty': 0,
+          'numMathsQuestions': 0,
+          'isShakeEnabled': 0,
+          'shakeTimes': 0,
+          'isQrEnabled': 0,
+          'qrValue': '',
+          'isPedometerEnabled': 0,
+          'numberOfSteps': 0,
+          'intervalToAlarm': 12345,
+          'isActivityEnabled': 0,
+          'ownerId': 'owner-1',
+          'ownerName': 'Owner',
+          'lastEditedUserId': 'owner-1',
+          'mutexLock': 0,
+          'mainAlarmTime': '07:15',
+          'label': 'SQLite Sync',
+          'isOneTime': 0,
+          'snoozeDuration': 5,
+          'maxSnoozeCount': 3,
+          'gradient': 0,
+          'ringtoneName': 'Default',
+          'note': '',
+          'deleteAfterGoesOff': 0,
+          'showMotivationalQuote': 0,
+          'volMin': 0.0,
+          'volMax': 1.0,
+          'activityMonitor': 0,
+          'alarmDate': '2026-12-08',
+          'profile': 'Default',
+          'isGuardian': 0,
+          'guardianTimer': 0,
+          'guardian': '',
+          'isCall': 0,
+          'ringOn': 0,
+        });
+
+        expect(decoded.firestoreId, 'shared-doc-42');
+        expect(decoded.alarmID, 'local-row-42');
+        expect(decoded.isSharedAlarmEnabled, isTrue);
+        // Monday-first List<bool>: [Mon=false, Tue=true, Wed=false, Thu=false, Fri=false, Sat=false, Sun=true]
+        expect(
+          decoded.days,
+          [false, true, false, false, false, false, true],
+        );
       },
     );
   });

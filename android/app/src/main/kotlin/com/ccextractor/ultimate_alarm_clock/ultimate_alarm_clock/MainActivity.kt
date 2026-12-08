@@ -244,21 +244,20 @@ class MainActivity : FlutterActivity() {
                 val alarmID = call.argument<String>("alarmID") ?: ""
                 val smartControlCombinationType = call.argument<Int>("smartControlCombinationType") ?: 0
                 
-                // Only cancel existing alarms if we're scheduling a new alarm with a different time
-                // Check if there's already an alarm scheduled for this exact time
-                val requestCode = if (isSharedAlarm) REQUEST_CODE_SHARED_ALARM else REQUEST_CODE_LOCAL_ALARM
-                val existingIntent = Intent(this, AlarmReceiver::class.java).apply {
-                    if (isSharedAlarm) {
-                        putExtra("isSharedAlarm", true)
+                fun queryAlarmPendingIntent(shared: Boolean): PendingIntent? {
+                    val code = if (shared) REQUEST_CODE_SHARED_ALARM else REQUEST_CODE_LOCAL_ALARM
+                    val existingIntent = Intent(this, AlarmReceiver::class.java).apply {
+                        if (shared) {
+                            putExtra("isSharedAlarm", true)
+                        }
                     }
+                    return PendingIntent.getBroadcast(
+                        this,
+                        code,
+                        existingIntent,
+                        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_MUTABLE
+                    )
                 }
-                
-                val existingPendingIntent = PendingIntent.getBroadcast(
-                    this,
-                    requestCode,
-                    existingIntent,
-                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_MUTABLE
-                )
 
                 val nowMillis = System.currentTimeMillis()
                 val explicitTriggerAtMs =
@@ -358,11 +357,15 @@ class MainActivity : FlutterActivity() {
                         editor.putInt("flutter.shared_alarm_weather", if (isWeatherEnabled) 1 else 0)
                         editor.putString("flutter.shared_alarm_weather_types", weatherTypes)
                         editor.putInt("flutter.shared_alarm_weather_condition", weatherConditionType)
+                        call.argument<String>("userId")?.takeIf { it.isNotEmpty() }?.let {
+                            editor.putString(AlarmUtils.PREF_SHARED_ALARM_USER_ID, it)
+                        }
                         editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, false)
                         editor.putString(
                             AlarmUtils.PREF_SHARED_ALARM_NATIVE_SYNC_STATE,
                             AlarmUtils.SYNC_STATE_NONE
                         )
+                        editor.remove(AlarmUtils.PREF_SHARED_ALARM_FCM_ARMED_AT_MS)
 
                         Log.d("Scheduling shared alarm", "Time to ring: $intervalToAlarm, locationCondition: $locationConditionType, weatherCondition: $weatherConditionType")
                     } else {
@@ -379,18 +382,22 @@ class MainActivity : FlutterActivity() {
                 }
 
                 if (isSharedAlarm) {
+                    val authoritativeFetchStartedAtMs =
+                        call.argument<Number>("authoritativeServerFetchStartedAtMs")?.toLong()
                     var blockedPayload: Map<String, Any>? = null
                     var alreadyScheduled = false
                     var armed = false
                     synchronized(AlarmUtils.sharedCacheLock) {
+                        val existingSharedPendingIntent = queryAlarmPendingIntent(true)
                         val syncEval = AlarmUtils.evaluateNativeSharedResync(
                             sharedPreferences = sharedPreferences,
                             expectedAlarmId = alarmID,
                             expectedTriggerAtMs = triggerAtMillis,
-                            hasNativeTimer = existingPendingIntent != null,
+                            hasNativeTimer = existingSharedPendingIntent != null,
                             inMemoryAlarmId = lastScheduledSharedAlarmId,
                             inMemoryAlarmType = if (lastScheduledSharedAlarmTime > 0L) "shared" else "",
-                            inMemoryTriggerAtMs = lastScheduledSharedAlarmTime
+                            inMemoryTriggerAtMs = lastScheduledSharedAlarmTime,
+                            authoritativeServerFetchStartedAtMs = authoritativeFetchStartedAtMs
                         )
                         if (!syncEval.shouldAllowFlutterArm) {
                             blockedPayload = mapOf(
@@ -405,7 +412,7 @@ class MainActivity : FlutterActivity() {
                             alreadyScheduled = true
                             return@synchronized
                         }
-                        if (existingPendingIntent != null) {
+                        if (existingSharedPendingIntent != null) {
                             println("CANCELING EXISTING $alarmType ALARM TO REPLACE WITH NEW ONE")
                             cancelAlarm(REQUEST_CODE_SHARED_ALARM, true)
                             cancelAlarm(REQUEST_CODE_SHARED_ACTIVITY, true)
@@ -448,7 +455,8 @@ class MainActivity : FlutterActivity() {
                         )
                     )
                 } else {
-                    if (existingPendingIntent != null &&
+                    val existingLocalPendingIntent = queryAlarmPendingIntent(false)
+                    if (existingLocalPendingIntent != null &&
                         triggerAtMillis == lastScheduledLocalAlarmTime &&
                         alarmID == lastScheduledLocalAlarmId
                     ) {
@@ -461,7 +469,7 @@ class MainActivity : FlutterActivity() {
                         )
                         return@setMethodCallHandler
                     }
-                    if (existingPendingIntent != null) {
+                    if (existingLocalPendingIntent != null) {
                         println("CANCELING EXISTING $alarmType ALARM TO REPLACE WITH NEW ONE")
                         cancelAlarm(REQUEST_CODE_LOCAL_ALARM, false)
                         cancelAlarm(REQUEST_CODE_LOCAL_ACTIVITY, false)
@@ -570,44 +578,79 @@ class MainActivity : FlutterActivity() {
                 Log.d("MainActivity", "Updating shared alarm cache with time: $alarmTime, ID: $alarmID, locationCondition: $locationConditionType")
                 
                 val sharedPreferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                var blockedByFcm = false
                 synchronized(AlarmUtils.sharedCacheLock) {
+                    val previousActive =
+                        sharedPreferences.getBoolean("flutter.has_active_shared_alarm", false)
                     val previousTrigger =
                         sharedPreferences.getLong(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS, -1L)
                     val previousId =
                         sharedPreferences.getString("flutter.shared_alarm_id", "") ?: ""
+                    val previousFcmFlag =
+                        sharedPreferences.getBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, false)
                     val previousSyncState =
                         sharedPreferences.getString(AlarmUtils.PREF_SHARED_ALARM_NATIVE_SYNC_STATE, "") ?: ""
-                    val editor = sharedPreferences.edit()
-                    editor.putBoolean("flutter.has_active_shared_alarm", true)
-                    editor.putString("flutter.shared_alarm_time", alarmTime)
-                    editor.putString("flutter.shared_alarm_id", alarmID)
+                    val sharedPendingIntent = PendingIntent.getBroadcast(
+                        this,
+                        REQUEST_CODE_SHARED_ALARM,
+                        Intent(this, AlarmReceiver::class.java).apply {
+                            putExtra("isSharedAlarm", true)
+                        },
+                        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_MUTABLE
+                    )
                     val explicitTriggerAtMs =
                         call.argument<Number>("scheduledTriggerAtMs")?.toLong()?.takeIf { it > 0L }
                     val cachedTriggerAtMs =
                         explicitTriggerAtMs ?: if (intervalToAlarm > 0L) System.currentTimeMillis() + intervalToAlarm else -1L
-                    if (cachedTriggerAtMs > 0L) {
-                        editor.putLong(
-                            AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS,
-                            cachedTriggerAtMs
+                    val auth = AlarmUtils.evaluateCacheUpdateAuthorization(
+                        previousActive = previousActive,
+                        previousId = previousId,
+                        previousTriggerAtMs = previousTrigger,
+                        previousSyncState = previousSyncState,
+                        fcmRescheduledFlag = previousFcmFlag,
+                        hasNativeTimer = sharedPendingIntent != null,
+                        incomingId = alarmID,
+                        incomingTriggerAtMs = cachedTriggerAtMs
+                    )
+                    if (auth == AlarmUtils.CacheUpdateAuthorization.BLOCKED_FCM_PROTECTED) {
+                        blockedByFcm = true
+                        return@synchronized
+                    }
+                    val editor = sharedPreferences.edit()
+                    editor.putBoolean("flutter.has_active_shared_alarm", true)
+                    editor.putString("flutter.shared_alarm_id", alarmID)
+                    if (auth == AlarmUtils.CacheUpdateAuthorization.ALLOW_METADATA_ENRICH_KEEP_FCM) {
+                        editor.putString("flutter.shared_alarm_time", alarmTime)
+                        editor.putLong(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS, previousTrigger)
+                        editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, true)
+                        editor.putString(
+                            AlarmUtils.PREF_SHARED_ALARM_NATIVE_SYNC_STATE,
+                            AlarmUtils.SYNC_STATE_FCM_ARMED
                         )
                     } else {
-                        editor.remove(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS)
-                    }
-                    if (previousTrigger != cachedTriggerAtMs ||
-                        previousId != alarmID ||
-                        cachedTriggerAtMs != lastScheduledSharedAlarmTime ||
-                        alarmID != lastScheduledSharedAlarmId
-                    ) {
-                        editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, true)
-                        val nextState = if (previousSyncState == AlarmUtils.SYNC_STATE_FCM_ARMED &&
-                            previousTrigger == cachedTriggerAtMs &&
-                            previousId == alarmID
-                        ) {
-                            AlarmUtils.SYNC_STATE_FCM_ARMED
+                        editor.putString("flutter.shared_alarm_time", alarmTime)
+                        if (cachedTriggerAtMs > 0L) {
+                            editor.putLong(
+                                AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS,
+                                cachedTriggerAtMs
+                            )
                         } else {
-                            AlarmUtils.SYNC_STATE_CACHE_UPDATED
+                            editor.remove(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS)
                         }
-                        editor.putString(AlarmUtils.PREF_SHARED_ALARM_NATIVE_SYNC_STATE, nextState)
+                        if (previousTrigger != cachedTriggerAtMs ||
+                            previousId != alarmID ||
+                            cachedTriggerAtMs != lastScheduledSharedAlarmTime ||
+                            alarmID != lastScheduledSharedAlarmId
+                        ) {
+                            editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, true)
+                            editor.putString(
+                                AlarmUtils.PREF_SHARED_ALARM_NATIVE_SYNC_STATE,
+                                AlarmUtils.SYNC_STATE_CACHE_UPDATED
+                            )
+                        }
+                    }
+                    call.argument<String>("userId")?.takeIf { it.isNotEmpty() }?.let {
+                        editor.putString(AlarmUtils.PREF_SHARED_ALARM_USER_ID, it)
                     }
                     call.argument<String>("days")?.let {
                         editor.putString(AlarmUtils.PREF_SHARED_ALARM_DAYS, it)
@@ -648,32 +691,46 @@ class MainActivity : FlutterActivity() {
                     editor.putInt("flutter.shared_alarm_weather_condition", weatherConditionType)
                     editor.apply()
                 }
-                
-                Log.d("MainActivity", "Successfully updated shared alarm cache")
-                result.success("Shared alarm cache updated")
+                if (blockedByFcm) {
+                    Log.w("MainActivity", "Blocked cache-only write for $alarmID; newer FCM_ARMED trigger protected")
+                    result.success(
+                        mapOf(
+                            "status" to "blocked_fcm_protected",
+                            "updated" to false
+                        )
+                    )
+                } else {
+                    Log.d("MainActivity", "Successfully updated shared alarm cache")
+                    result.success("Shared alarm cache updated")
+                }
             } else if (call.method == "hasPendingNativeSharedResync") {
                 val expectedAlarmId = call.argument<String>("alarmID")
                 val expectedTriggerAtMs =
                     call.argument<Number>("scheduledTriggerAtMs")?.toLong()
+                val authoritativeFetchStartedAtMs =
+                    call.argument<Number>("authoritativeServerFetchStartedAtMs")?.toLong()
                 val sharedPreferences =
                     context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-                val sharedPendingIntent = PendingIntent.getBroadcast(
-                    this,
-                    REQUEST_CODE_SHARED_ALARM,
-                    Intent(this, AlarmReceiver::class.java).apply {
-                        putExtra("isSharedAlarm", true)
-                    },
-                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_MUTABLE
-                )
-                val eval = AlarmUtils.evaluateNativeSharedResync(
-                    sharedPreferences = sharedPreferences,
-                    expectedAlarmId = expectedAlarmId,
-                    expectedTriggerAtMs = expectedTriggerAtMs,
-                    hasNativeTimer = sharedPendingIntent != null,
-                    inMemoryAlarmId = lastScheduledSharedAlarmId,
-                    inMemoryAlarmType = if (lastScheduledSharedAlarmTime > 0L) "shared" else "",
-                    inMemoryTriggerAtMs = lastScheduledSharedAlarmTime
-                )
+                val eval = synchronized(AlarmUtils.sharedCacheLock) {
+                    val sharedPendingIntent = PendingIntent.getBroadcast(
+                        this,
+                        REQUEST_CODE_SHARED_ALARM,
+                        Intent(this, AlarmReceiver::class.java).apply {
+                            putExtra("isSharedAlarm", true)
+                        },
+                        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_MUTABLE
+                    )
+                    AlarmUtils.evaluateNativeSharedResync(
+                        sharedPreferences = sharedPreferences,
+                        expectedAlarmId = expectedAlarmId,
+                        expectedTriggerAtMs = expectedTriggerAtMs,
+                        hasNativeTimer = sharedPendingIntent != null,
+                        inMemoryAlarmId = lastScheduledSharedAlarmId,
+                        inMemoryAlarmType = if (lastScheduledSharedAlarmTime > 0L) "shared" else "",
+                        inMemoryTriggerAtMs = lastScheduledSharedAlarmTime,
+                        authoritativeServerFetchStartedAtMs = authoritativeFetchStartedAtMs
+                    )
+                }
                 result.success(
                     mapOf(
                         "needsResync" to eval.needsResync,

@@ -1025,11 +1025,14 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                         .homeController.isProfile.value) {
                                       final persistence = controller
                                           .resolvePersistenceSchedule();
+                                      final sharedRingOn =
+                                          controller.isFutureDate.value ||
+                                              persistence.baseRingOn;
                                       final targetStorage = controller
                                           .resolveTargetStorageFields(
                                         ringOn: controller
                                                 .isSharedAlarmEnabled.value
-                                            ? persistence.baseRingOn
+                                            ? sharedRingOn
                                             : persistence.ringOn,
                                       );
                                       controller.syncUserOffsetDetails(
@@ -1125,7 +1128,7 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                             .isActivityMonitorenabled.value,
                                         alarmDate: (controller
                                                     .isSharedAlarmEnabled.value &&
-                                                !persistence.baseRingOn)
+                                                !sharedRingOn)
                                             ? persistence.baseDate
                                                 .toString()
                                                 .substring(0, 11)
@@ -1140,7 +1143,7 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                             : null,
                                         mainRingOn: controller
                                                 .isSharedAlarmEnabled.value
-                                            ? persistence.baseRingOn
+                                            ? sharedRingOn
                                             : null,
                                         profile: controller.homeController
                                             .selectedProfile.value,
@@ -1152,7 +1155,7 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                         isCall: controller.isCall.value,
                                         ringOn: controller
                                                 .isSharedAlarmEnabled.value
-                                            ? persistence.baseRingOn
+                                            ? sharedRingOn
                                             : persistence.ringOn,
                                         isSunriseEnabled:
                                             controller.isSunriseEnabled.value,

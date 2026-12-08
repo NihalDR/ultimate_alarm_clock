@@ -550,6 +550,7 @@ class IsarDb {
     bool wantNextAlarm, {
     String? triggeredAlarmId,
     String? excludedAlarmId,
+    bool Function(AlarmModel)? isExcluded,
     DateTime? now,
   }) async {
     final isarProvider = IsarDb();
@@ -567,7 +568,8 @@ class IsarDb {
       if (triggeredAlarm != null &&
           triggeredAlarm.isEnabled &&
           !triggeredAlarm.isSharedAlarmEnabled &&
-          triggeredAlarm.alarmID != excludedAlarmId) {
+          triggeredAlarm.alarmID != excludedAlarmId &&
+          (isExcluded == null || !isExcluded(triggeredAlarm))) {
         return triggeredAlarm;
       }
       alarmRecord
@@ -592,6 +594,7 @@ class IsarDb {
       wantNextAlarm: wantNextAlarm,
       triggeredAlarmId: triggeredAlarmId,
       excludedAlarmId: excludedAlarmId,
+      isExcluded: isExcluded,
       now: currentTime,
     );
   }

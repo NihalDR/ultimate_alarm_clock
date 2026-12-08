@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:get/get.dart';
 import 'package:ultimate_alarm_clock/app/data/models/user_model.dart';
 import 'package:ultimate_alarm_clock/app/data/providers/secure_storage_provider.dart';
@@ -12,6 +14,21 @@ import '../../../data/models/profile_model.dart';
 import '../../../data/providers/firestore_provider.dart';
 import '../../home/controllers/home_controller.dart';
 import '../../../utils/utils.dart';
+
+typedef SharedAlarmScheduleOutcome = ({
+  bool scheduled,
+  bool staleDiscarded,
+  bool blockedNewerNative,
+  String? error,
+});
+
+typedef SharedAlarmAcceptanceOutcome = ({
+  bool accepted,
+  bool scheduled,
+  bool staleDiscarded,
+  bool blockedNewerNative,
+  String? scheduleError,
+});
 
 class NotificationsController extends GetxController {
 
@@ -72,110 +89,172 @@ class NotificationsController extends GetxController {
     await IsarDb.addAlarm(alarm);
   }
 
-    Future acceptSharedALarm(String alarmOwnerId, String alarmId) async {
+  Future<SharedAlarmAcceptanceOutcome> acceptSharedALarm(
+    String alarmOwnerId,
+    String alarmId,
+  ) async {
     try {
-    final alarmMap = await FirestoreDb.receiveAlarm(alarmOwnerId, alarmId);
-      final alarm = AlarmModel.fromMap(alarmMap);
-    alarm.alarmID = Uuid().v4();
-    alarm.profile = selectedProfile.value;
-      
-      // Accept the shared alarm in Firestore
-    await FirestoreDb.acceptSharedAlarm(alarmOwnerId, alarm);
-      
-      // IMPORTANT: Immediately schedule the shared alarm on this device
-      await scheduleAcceptedSharedAlarm(alarm);
-      
-      debugPrint('✅ Successfully accepted and scheduled shared alarm: ${alarm.alarmTime}');
+      final alarmMap = await FirestoreDb.receiveAlarm(alarmOwnerId, alarmId);
+      final alarm = await AlarmModel.fromMap(alarmMap);
+      alarm.alarmID = Uuid().v4();
+      alarm.profile = selectedProfile.value;
+
+      // Accept the shared alarm in Firestore first.
+      await FirestoreDb.acceptSharedAlarm(alarmOwnerId, alarm);
+
+      // Keep device scheduling separate so stale_discarded / native failure
+      // never reports membership failure or triggers duplicate offset writes.
+      final scheduleOutcome = await scheduleAcceptedSharedAlarm(alarm);
+
+      debugPrint(
+        '✅ Accepted shared alarm ${alarm.alarmTime} (scheduled=${scheduleOutcome.scheduled})',
+      );
+      return (
+        accepted: true,
+        scheduled: scheduleOutcome.scheduled,
+        staleDiscarded: scheduleOutcome.staleDiscarded,
+        blockedNewerNative: scheduleOutcome.blockedNewerNative,
+        scheduleError: scheduleOutcome.error,
+      );
     } catch (e) {
       debugPrint('❌ Error accepting shared alarm: $e');
       rethrow;
     }
   }
 
-  /// Schedules a shared alarm immediately after acceptance
-  Future<void> scheduleAcceptedSharedAlarm(AlarmModel alarm) async {
+  static Future<SharedAlarmScheduleOutcome> scheduleAlarmWithChannel({
+    required AlarmModel alarm,
+    required int intervalToAlarm,
+    required DateTime nextOccurrence,
+    required Future<dynamic> Function(Map<String, dynamic> args)
+        invokeScheduleAlarm,
+    required Future<void> Function(
+      AlarmModel alarm,
+      int intervalToAlarm,
+      int scheduledTriggerAtMs,
+    ) updateCache,
+    required void Function({
+      required String alarmId,
+      required TimeOfDay alarmTime,
+      required DateTime occurrence,
+    }) updateTracking,
+    required Future<void> Function() requestRefresh,
+    String? userId,
+  }) async {
+    final rawOutcome = await invokeScheduleAlarm(
+      HomeController.buildNativeScheduleArguments(
+        alarm,
+        intervalToAlarm,
+        isShared: true,
+        scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
+        userId: userId,
+      ),
+    );
+    final outcome = HomeController.parseScheduleAlarmOutcome(rawOutcome);
+    if (!outcome.isArmed) {
+      unawaited(requestRefresh());
+      return (
+        scheduled: false,
+        staleDiscarded: outcome.isStaleDiscarded,
+        blockedNewerNative: outcome.isBlockedNewerNative,
+        error: rawOutcome?.toString() ?? 'not_armed',
+      );
+    }
+
+    await updateCache(
+      alarm,
+      intervalToAlarm,
+      nextOccurrence.millisecondsSinceEpoch,
+    );
+    updateTracking(
+      alarmId: alarm.firestoreId ?? '',
+      alarmTime: Utils.stringToTimeOfDay(alarm.alarmTime),
+      occurrence: nextOccurrence,
+    );
+    return (
+      scheduled: true,
+      staleDiscarded: false,
+      blockedNewerNative: false,
+      error: null,
+    );
+  }
+
+  /// Schedules a shared alarm immediately after acceptance without failing acceptance.
+  Future<SharedAlarmScheduleOutcome> scheduleAcceptedSharedAlarm(
+    AlarmModel alarm,
+  ) async {
     try {
-      // Calculate time to alarm using the next enabled weekday/date occurrence
-      TimeOfDay alarmTimeOfDay = Utils.stringToTimeOfDay(alarm.alarmTime);
       final nowDateTime = DateTime.now();
       final nextOccurrence = Utils.getNextOccurrenceDateTime(
         alarm,
         now: nowDateTime,
         treatCurrentMinuteAsPassed: true,
       );
-      int intervalToAlarm = nextOccurrence.difference(nowDateTime).inMilliseconds;
-      
+      final intervalToAlarm = nextOccurrence.difference(nowDateTime).inMilliseconds;
+
       if (intervalToAlarm <= 0) {
-        debugPrint('⏰ Accepted shared alarm time is in the past, not scheduling: ${alarm.alarmTime}');
-        return;
+        debugPrint(
+          '⏰ Accepted shared alarm time is in the past, not scheduling: ${alarm.alarmTime}',
+        );
+        return (
+          scheduled: false,
+          staleDiscarded: false,
+          blockedNewerNative: false,
+          error: 'Alarm occurrence is in the past',
+        );
       }
-      
-      debugPrint('📅 Scheduling accepted shared alarm: ${alarm.alarmTime} (${intervalToAlarm}ms from now)');
-      
-      // Get the home controller to access the alarm channel
-      final homeController = Get.find<HomeController>();
-      
-      // Schedule the alarm via native code
-      final rawOutcome = await homeController.alarmChannel.invokeMethod<dynamic>(
-        'scheduleAlarm',
-        HomeController.buildNativeScheduleArguments(
-          alarm,
-          intervalToAlarm,
-          isShared: true,
-          scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
-        ),
+
+      debugPrint(
+        '📅 Scheduling accepted shared alarm: ${alarm.alarmTime} (${intervalToAlarm}ms from now)',
       );
-      final outcome = HomeController.parseScheduleAlarmOutcome(rawOutcome);
-      if (!outcome.isArmed) {
-        throw StateError('Failed to schedule accepted shared alarm ($rawOutcome)');
+
+      final outcome = await scheduleAlarmWithChannel(
+        alarm: alarm,
+        intervalToAlarm: intervalToAlarm,
+        nextOccurrence: nextOccurrence,
+        userId: homeController.userModel.value?.id,
+        invokeScheduleAlarm: (args) =>
+            homeController.alarmChannel.invokeMethod<dynamic>(
+          'scheduleAlarm',
+          args,
+        ),
+        updateCache: (targetAlarm, interval, triggerAtMs) =>
+            homeController.updateSharedAlarmCache(
+          targetAlarm,
+          interval,
+          scheduledTriggerAtMs: triggerAtMs,
+        ),
+        updateTracking: ({
+          required String alarmId,
+          required TimeOfDay alarmTime,
+          required DateTime occurrence,
+        }) {
+          homeController.lastScheduledAlarmId = alarmId;
+          homeController.lastScheduledAlarmTime = alarmTime;
+          homeController.lastScheduledAlarmOccurrence = occurrence;
+          homeController.lastScheduledAlarmIsShared = true;
+        },
+        requestRefresh: () =>
+            homeController.forceRefreshSharedAlarms(preferServerFetch: true),
+      );
+      if (outcome.scheduled) {
+        debugPrint(
+          '✅ Successfully scheduled accepted shared alarm: ${alarm.alarmTime}',
+        );
+      } else {
+        debugPrint(
+          '⚠️ Accepted shared alarm not immediately armed (${outcome.error}); refresh queued',
+        );
       }
-      
-      // Update the home controller's shared alarm cache
-      await homeController.updateSharedAlarmCache(
-        alarm,
-        intervalToAlarm,
-        scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
-      );
-      
-      // Update tracking in home controller
-      homeController.lastScheduledAlarmId = alarm.firestoreId ?? '';
-      homeController.lastScheduledAlarmTime = alarmTimeOfDay;
-      homeController.lastScheduledAlarmOccurrence = nextOccurrence;
-      homeController.lastScheduledAlarmIsShared = true;
-      
-      debugPrint('✅ Successfully scheduled accepted shared alarm: ${alarm.alarmTime}');
-      
-      // Show confirmation to user
-      Get.snackbar(
-        'Shared Alarm Accepted! 🔔',
-        'The alarm will ring at ${alarm.alarmTime}',
-        snackPosition: SnackPosition.TOP,
-        backgroundColor: Colors.green.withOpacity(0.9),
-        colorText: Colors.white,
-        duration: const Duration(seconds: 3),
-        margin: const EdgeInsets.all(10),
-        borderRadius: 10,
-        icon: const Icon(
-          Icons.check_circle,
-          color: Colors.white,
-          size: 30,
-        ),
-      );
-      
+      return outcome;
     } catch (e) {
       debugPrint('❌ Error scheduling accepted shared alarm: $e');
-      
-      // Show error to user
-      Get.snackbar(
-        'Error',
-        'Failed to schedule the shared alarm. Please try again.',
-        snackPosition: SnackPosition.TOP,
-        backgroundColor: Colors.red.withOpacity(0.9),
-        colorText: Colors.white,
-        duration: const Duration(seconds: 3),
+      return (
+        scheduled: false,
+        staleDiscarded: false,
+        blockedNewerNative: false,
+        error: e.toString(),
       );
-      
-      rethrow;
     }
   }
 }

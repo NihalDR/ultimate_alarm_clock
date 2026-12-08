@@ -1162,12 +1162,321 @@ class RebootSchedulingTest {
                 apply()
                 return true
             }
-            override fun apply() {
+                override fun apply() {
                 if (clearAll) data.clear()
                 for ((k, v) in pending) {
                     if (v == null) data.remove(k) else data[k] = v
                 }
             }
         }
+    }
+
+    @Test
+    fun authoritativeFcmPayloadResolvesTimezoneOffsetAndDatedOverrideDirectly() {
+        val utc = TimeZone.getTimeZone("UTC")
+        val nowMon0800Utc = utcMillis(2026, 12, 7, 8, 0)
+
+        // Monday-first owner [Fri=true] -> Sunday-first "0000010" (Fri index 5), target NY 09:00 + 30m after-offset = 09:30 EST
+        val tzOutcome = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "09:30",
+            previousCachedTime = "08:00",
+            days = "",
+            alarmDate = "",
+            ringOn = 0,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            hasScheduleMetadata = false,
+            nowMillis = nowMon0800Utc,
+            localTimeZone = utc,
+            hasAuthoritativeSchedule = true,
+            payloadDays = "0000010",
+            payloadAlarmDate = "",
+            payloadRingOn = 0,
+            payloadIsTimezoneEnabled = 1,
+            payloadTimezoneId = "America/New_York",
+            payloadTargetAlarmTime = "09:00",
+            payloadTargetAlarmDate = null,
+            payloadMainAlarmTime = "14:00",
+            payloadOffsetMinutes = 30,
+            payloadIsOffsetBefore = false
+        )
+        assertTrue(tzOutcome is AlarmUtils.FcmRescheduleOutcome.Scheduled)
+        val scheduled = tzOutcome as AlarmUtils.FcmRescheduleOutcome.Scheduled
+        // Dec 11, 2026 09:30 EST (UTC-5) = Dec 11, 2026 14:30 UTC
+        assertEquals(utcMillis(2026, 12, 11, 14, 30), scheduled.triggerAtMillis)
+        assertEquals("0000010", scheduled.appliedMetadata?.days)
+        assertEquals(30, scheduled.appliedMetadata?.offsetMinutes)
+
+        // Authoritative one-time dated override shifted past midnight via member offset
+        val datedOutcome = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "00:15",
+            previousCachedTime = "23:45",
+            days = "",
+            alarmDate = "",
+            ringOn = 0,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            hasScheduleMetadata = false,
+            nowMillis = nowMon0800Utc,
+            localTimeZone = utc,
+            hasAuthoritativeSchedule = true,
+            payloadDays = "0000000",
+            payloadAlarmDate = "2026-12-10",
+            payloadRingOn = 1,
+            payloadIsTimezoneEnabled = 0,
+            payloadTimezoneId = "",
+            payloadTargetAlarmTime = null,
+            payloadTargetAlarmDate = null,
+            payloadMainAlarmTime = "23:45",
+            payloadOffsetMinutes = 30,
+            payloadIsOffsetBefore = false
+        ) as AlarmUtils.FcmRescheduleOutcome.Scheduled
+        assertEquals(utcMillis(2026, 12, 11, 0, 15), datedOutcome.triggerAtMillis)
+        assertEquals("2026-12-11", datedOutcome.appliedMetadata?.alarmDate)
+
+        // Authoritative one-time already in past confirms no occurrence
+        val pastOutcome = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "07:00",
+            previousCachedTime = "08:00",
+            days = "",
+            alarmDate = "",
+            ringOn = 0,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            hasScheduleMetadata = false,
+            nowMillis = nowMon0800Utc,
+            localTimeZone = utc,
+            hasAuthoritativeSchedule = true,
+            payloadDays = "0000000",
+            payloadAlarmDate = "2026-12-07",
+            payloadRingOn = 1,
+            payloadIsTimezoneEnabled = 0,
+            payloadTimezoneId = "",
+            payloadTargetAlarmTime = null,
+            payloadTargetAlarmDate = null,
+            payloadMainAlarmTime = "07:00",
+            payloadOffsetMinutes = 0,
+            payloadIsOffsetBefore = true
+        )
+        assertEquals(AlarmUtils.FcmRescheduleOutcome.ConfirmedNoOccurrence, pastOutcome)
+
+        // Authoritative timezone alarm with invalid timezone requests full refresh instead of local fallback
+        val invalidTzOutcome = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "09:00",
+            previousCachedTime = "08:00",
+            days = "",
+            alarmDate = "",
+            ringOn = 0,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            hasScheduleMetadata = false,
+            nowMillis = nowMon0800Utc,
+            localTimeZone = utc,
+            hasAuthoritativeSchedule = true,
+            payloadDays = "1111111",
+            payloadAlarmDate = "",
+            payloadRingOn = 0,
+            payloadIsTimezoneEnabled = 1,
+            payloadTimezoneId = "Invalid/NoSuchZone",
+            payloadTargetAlarmTime = "09:00",
+            payloadTargetAlarmDate = null,
+            payloadMainAlarmTime = "09:00",
+            payloadOffsetMinutes = 0,
+            payloadIsOffsetBefore = true
+        )
+        assertEquals(AlarmUtils.FcmRescheduleOutcome.NeedsFullRefresh, invalidTzOutcome)
+    }
+
+    @Test
+    fun legacyTimeOnlyPushWithCachedDateOverrideRequiresFullRefreshEvenForRepeatingAlarm() {
+        val utc = TimeZone.getTimeZone("UTC")
+        val nowMon0800Utc = utcMillis(2026, 12, 7, 8, 0)
+        val outcome = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "10:00",
+            previousCachedTime = "09:00",
+            days = "1111111",
+            alarmDate = "2026-12-10",
+            ringOn = 1,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            hasScheduleMetadata = true,
+            payloadAlarmDate = null,
+            payloadTriggerAtMs = null,
+            nowMillis = nowMon0800Utc,
+            localTimeZone = utc
+        )
+        assertEquals(AlarmUtils.FcmRescheduleOutcome.NeedsFullRefresh, outcome)
+    }
+
+    @Test
+    fun executeAlarmRegistrationReturnsTrueEvenIfSuccessDiagnosticsThrow() {
+        val ok = AlarmUtils.executeAlarmRegistration(
+            register = { },
+            onRegisteredDiagnostic = { throw RuntimeException("SQLite log table locked") },
+            onFailureDiagnostic = { }
+        )
+        assertTrue(ok)
+
+        val fail = AlarmUtils.executeAlarmRegistration(
+            register = { throw SecurityException("Exact alarm denied") },
+            onRegisteredDiagnostic = { },
+            onFailureDiagnostic = { throw RuntimeException("SQLite log write also failed") }
+        )
+        assertFalse(fail)
+    }
+
+    @Test
+    fun evaluateCacheUpdateAuthorizationAndServerTimestampProtectFcmAuthority() {
+        assertEquals(
+            AlarmUtils.CacheUpdateAuthorization.BLOCKED_FCM_PROTECTED,
+            AlarmUtils.evaluateCacheUpdateAuthorization(
+                previousActive = true,
+                previousId = "shared-a",
+                previousTriggerAtMs = 500_000L,
+                previousSyncState = AlarmUtils.SYNC_STATE_FCM_ARMED,
+                fcmRescheduledFlag = true,
+                hasNativeTimer = true,
+                incomingId = "shared-a",
+                incomingTriggerAtMs = 600_000L
+            )
+        )
+        assertEquals(
+            AlarmUtils.CacheUpdateAuthorization.ALLOW_METADATA_ENRICH_KEEP_FCM,
+            AlarmUtils.evaluateCacheUpdateAuthorization(
+                previousActive = true,
+                previousId = "shared-a",
+                previousTriggerAtMs = 500_000L,
+                previousSyncState = AlarmUtils.SYNC_STATE_FCM_ARMED,
+                fcmRescheduledFlag = true,
+                hasNativeTimer = true,
+                incomingId = "shared-a",
+                incomingTriggerAtMs = 500_000L
+            )
+        )
+        assertEquals(
+            AlarmUtils.CacheUpdateAuthorization.ALLOW_UPDATE,
+            AlarmUtils.evaluateCacheUpdateAuthorization(
+                previousActive = true,
+                previousId = "shared-a",
+                previousTriggerAtMs = 500_000L,
+                previousSyncState = AlarmUtils.SYNC_STATE_FCM_ARMED,
+                fcmRescheduledFlag = true,
+                hasNativeTimer = false,
+                incomingId = "shared-b",
+                incomingTriggerAtMs = 700_000L
+            )
+        )
+
+        assertEquals(
+            AlarmUtils.NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE,
+            AlarmUtils.computeNativeSharedResyncStatus(
+                syncState = AlarmUtils.SYNC_STATE_FCM_ARMED,
+                fcmRescheduledFlag = true,
+                hasActiveCache = true,
+                cachedAlarmId = "shared-a",
+                cachedTriggerAtMs = 500_000L,
+                expectedAlarmId = "shared-a",
+                expectedTriggerAtMs = 600_000L,
+                hasNativeTimer = true,
+                inMemoryAlarmId = "",
+                inMemoryAlarmType = "",
+                inMemoryTriggerAtMs = -1L,
+                fcmArmedAtMs = 2_000L,
+                authoritativeServerFetchStartedAtMs = 2_000L
+            )
+        )
+        assertEquals(
+            AlarmUtils.NativeSharedSyncStatus.NEEDS_FULL_RESYNC,
+            AlarmUtils.computeNativeSharedResyncStatus(
+                syncState = AlarmUtils.SYNC_STATE_FCM_ARMED,
+                fcmRescheduledFlag = true,
+                hasActiveCache = true,
+                cachedAlarmId = "shared-a",
+                cachedTriggerAtMs = 500_000L,
+                expectedAlarmId = "shared-a",
+                expectedTriggerAtMs = 600_000L,
+                hasNativeTimer = true,
+                inMemoryAlarmId = "",
+                inMemoryAlarmType = "",
+                inMemoryTriggerAtMs = -1L,
+                fcmArmedAtMs = 2_000L,
+                authoritativeServerFetchStartedAtMs = 2_500L
+            )
+        )
+    }
+
+    @Test
+    fun locationHelperSelectBetterFreshFixRanksByElapsedNanosOverWallClockJump() {
+        val olderWallHigher = LocationHelper.LocationFix(
+            latitude = 10.0,
+            longitude = 20.0,
+            timeMs = 1_000_900_000L,
+            elapsedRealtimeNanos = 100_000_000_000L,
+            accuracyMeters = 5f
+        )
+        val newerWallLower = LocationHelper.LocationFix(
+            latitude = 11.0,
+            longitude = 21.0,
+            timeMs = 1_000_100_000L,
+            elapsedRealtimeNanos = 500_000_000_000L,
+            accuracyMeters = 15f
+        )
+        val chosen = LocationHelper.selectBetterFreshFix(olderWallHigher, newerWallLower)
+        assertEquals(11.0, chosen.latitude, 0.0001)
+
+        val sameElapsedBetterAcc = newerWallLower.copy(latitude = 12.0, accuracyMeters = 4f)
+        val tieBroken = LocationHelper.selectBetterFreshFix(chosen, sameElapsedBetterAcc)
+        assertEquals(12.0, tieBroken.latitude, 0.0001)
+
+        val legacyOld = LocationHelper.LocationFix(
+            latitude = 1.0,
+            longitude = 2.0,
+            timeMs = 1_000_000L,
+            elapsedRealtimeNanos = 0L,
+            accuracyMeters = 5f
+        )
+        val legacyNew = LocationHelper.LocationFix(
+            latitude = 3.0,
+            longitude = 4.0,
+            timeMs = 2_000_000L,
+            elapsedRealtimeNanos = 0L,
+            accuracyMeters = 20f
+        )
+        assertEquals(3.0, LocationHelper.selectBetterFreshFix(legacyOld, legacyNew).latitude, 0.0001)
+    }
+
+    @Test
+    fun smartControlWeatherClassifierAndMatcherShareExpectedThresholds() {
+        assertEquals("stormy", SmartControlCombinationService.classifyWeather(1.2, 50, 45.0))
+        assertEquals("rainy", SmartControlCombinationService.classifyWeather(0.5, 90, 10.0))
+        assertEquals("cloudy", SmartControlCombinationService.classifyWeather(0.0, 65, 10.0))
+        assertEquals("windy", SmartControlCombinationService.classifyWeather(0.0, 20, 25.0))
+        assertEquals("sunny", SmartControlCombinationService.classifyWeather(0.0, 10, 5.0))
+
+        // CANCEL_WHEN_MATCH (2) with all 5 types selected allows alarm to ring
+        val allTypes = SmartControlCombinationService.evaluateWeatherMatch(
+            weatherConditionType = 2,
+            weatherTypesRaw = "[0,1,2,3,4]",
+            currentWeather = "rainy"
+        )
+        assertTrue(allTypes.shouldRing)
+
+        // CANCEL_WHEN_MATCH (2) with specific rainy match cancels alarm
+        val cancelRainy = SmartControlCombinationService.evaluateWeatherMatch(
+            weatherConditionType = 2,
+            weatherTypesRaw = "[2]",
+            currentWeather = "rainy"
+        )
+        assertFalse(cancelRainy.shouldRing)
     }
 }

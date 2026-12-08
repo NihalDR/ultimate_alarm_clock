@@ -1623,6 +1623,7 @@ class Utils {
     required bool wantNextAlarm,
     String? triggeredAlarmId,
     String? excludedAlarmId,
+    bool Function(AlarmModel)? isExcluded,
     DateTime? now,
   }) {
     if (excludedAlarmId != null && excludedAlarmId.isNotEmpty) {
@@ -1633,6 +1634,9 @@ class Utils {
                 alarm.firestoreId != excludedAlarmId,
           )
           .toList();
+    }
+    if (isExcluded != null) {
+      alarms = alarms.where((alarm) => !isExcluded(alarm)).toList();
     }
 
     if (alarms.isEmpty) {

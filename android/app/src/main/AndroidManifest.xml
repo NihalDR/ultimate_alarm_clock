@@ -95,6 +95,10 @@
             </intent-filter>
         </receiver>
         <receiver
+            android:name=".BootSharedAlarmRetryReceiver"
+            android:enabled="true"
+            android:exported="false"></receiver>
+        <receiver
             android:name=".TimerNotification"
             android:enabled="true"
             android:exported="false"></receiver>

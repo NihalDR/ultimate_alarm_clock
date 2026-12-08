@@ -285,22 +285,6 @@ class AddOrUpdateAlarmController extends GetxController {
     required String localTimezoneId,
     DateTime? now,
   }) {
-    if (alarmRecord.value.alarmTime.isEmpty) {
-      return;
-    }
-    final parsedAlarmDate = Utils.tryParseAlarmDate(
-      alarmRecord.value.alarmDate,
-    );
-    final storedAlarmTime = Utils.stringToTimeOfDay(
-      alarmRecord.value.alarmTime,
-    );
-    final storedMainTime = (alarmRecord.value.mainAlarmTime != null &&
-            alarmRecord.value.mainAlarmTime!.isNotEmpty)
-        ? Utils.stringToTimeOfDay(alarmRecord.value.mainAlarmTime!)
-        : null;
-    final storedMainDate = Utils.tryParseAlarmDate(
-      alarmRecord.value.mainAlarmDate ?? '',
-    );
     final storedRingOn =
         alarmRecord.value.mainRingOn ?? alarmRecord.value.ringOn;
     final parsedTargetTime = TimezoneUtils.parseTargetTimeOfDay(
@@ -314,32 +298,63 @@ class AddOrUpdateAlarmController extends GetxController {
     final hasDirectTarget = alarmRecord.value.isTimezoneEnabled &&
         alarmRecord.value.timezoneId.isNotEmpty &&
         parsedTargetTime != null;
-    final restored = hasDirectTarget
-        ? TimezoneUtils.restoreEditorScheduleFromTarget(
-            storedTargetTime: parsedTargetTime,
-            storedTargetDate: Utils.tryParseAlarmDate(rawTargetDate),
-            storedRingOn: storedRingOn,
-            targetTimezoneId: alarmRecord.value.timezoneId,
-            localTimezoneId: localTimezoneId,
-            offsetDuration:
-                alarmRecord.value.isSharedAlarmEnabled ? offsetDuration.value : 0,
-            isOffsetBefore: isOffsetBefore.value,
-            now: now,
-          )
-        : TimezoneUtils.restoreEditorScheduleFromLocal(
-            storedAlarmDate: parsedAlarmDate,
-            storedAlarmTime: storedAlarmTime,
-            storedMainAlarmTime: storedMainTime,
-            storedMainAlarmDate: storedMainDate,
-            isSharedAlarmEnabled: alarmRecord.value.isSharedAlarmEnabled,
-            offsetDuration: offsetDuration.value,
-            isOffsetBefore: isOffsetBefore.value,
-            storedRingOn: storedRingOn,
-            isTimezoneEnabled: isTimezoneEnabled.value,
-            targetTimezoneId: selectedTimezoneId.value,
-            localTimezoneId: localTimezoneId,
-            now: now,
-          );
+
+    final ({DateTime selectedDate, DateTime selectedTime, bool isFutureDate})
+        restored;
+    if (hasDirectTarget) {
+      restored = TimezoneUtils.restoreEditorScheduleFromTarget(
+        storedTargetTime: parsedTargetTime,
+        storedTargetDate: Utils.tryParseAlarmDate(rawTargetDate),
+        storedRingOn: storedRingOn,
+        targetTimezoneId: alarmRecord.value.timezoneId,
+        localTimezoneId: localTimezoneId,
+        offsetDuration:
+            alarmRecord.value.isSharedAlarmEnabled ? offsetDuration.value : 0,
+        isOffsetBefore: isOffsetBefore.value,
+        now: now,
+      );
+    } else {
+      final storedAlarmTime =
+          TimezoneUtils.parseTargetTimeOfDay(alarmRecord.value.alarmTime);
+      final storedMainTime =
+          TimezoneUtils.parseTargetTimeOfDay(alarmRecord.value.mainAlarmTime);
+      final effectiveLocalTime = storedAlarmTime ?? storedMainTime;
+      if (effectiveLocalTime == null) {
+        debugPrint(
+          '⚠️ Skipping schedule restoration: invalid stored alarmTime "${alarmRecord.value.alarmTime}" and no direct target schedule',
+        );
+        try {
+          if (Get.overlayContext != null) {
+            Get.snackbar(
+              'Invalid Schedule',
+              'Could not parse stored alarm time; please re-select the time.',
+              snackPosition: SnackPosition.BOTTOM,
+            );
+          }
+        } catch (_) {}
+        return;
+      }
+      final parsedAlarmDate = Utils.tryParseAlarmDate(
+        alarmRecord.value.alarmDate,
+      );
+      final storedMainDate = Utils.tryParseAlarmDate(
+        alarmRecord.value.mainAlarmDate ?? '',
+      );
+      restored = TimezoneUtils.restoreEditorScheduleFromLocal(
+        storedAlarmDate: parsedAlarmDate,
+        storedAlarmTime: effectiveLocalTime,
+        storedMainAlarmTime: storedMainTime,
+        storedMainAlarmDate: storedMainDate,
+        isSharedAlarmEnabled: alarmRecord.value.isSharedAlarmEnabled,
+        offsetDuration: offsetDuration.value,
+        isOffsetBefore: isOffsetBefore.value,
+        storedRingOn: storedRingOn,
+        isTimezoneEnabled: isTimezoneEnabled.value,
+        targetTimezoneId: selectedTimezoneId.value,
+        localTimezoneId: localTimezoneId,
+        now: now,
+      );
+    }
     _isApplyingScheduleRestore = true;
     try {
       selectedDate.value = restored.selectedDate;
@@ -359,16 +374,17 @@ class AddOrUpdateAlarmController extends GetxController {
     if (!alarm.isSharedAlarmEnabled) {
       return;
     }
-    final baseTimeString =
-        (alarm.mainAlarmTime != null && alarm.mainAlarmTime!.isNotEmpty)
-            ? alarm.mainAlarmTime!
-            : alarm.alarmTime;
-    selectedTime.value = Utils.timeOfDayToDateTime(
-      Utils.stringToTimeOfDay(baseTimeString),
-    );
-    mainAlarmTime.value = Utils.timeOfDayToDateTime(
-      Utils.stringToTimeOfDay(baseTimeString),
-    );
+    final parsedBaseTime =
+        TimezoneUtils.parseTargetTimeOfDay(alarm.mainAlarmTime) ??
+            TimezoneUtils.parseTargetTimeOfDay(alarm.alarmTime) ??
+            TimezoneUtils.parseTargetTimeOfDay(
+              alarm.mainTargetAlarmTime ?? alarm.targetAlarmTime,
+            );
+    if (parsedBaseTime != null) {
+      final resolvedDateTime = Utils.timeOfDayToDateTime(parsedBaseTime);
+      selectedTime.value = resolvedDateTime;
+      mainAlarmTime.value = resolvedDateTime;
+    }
 
     offsetDetails.assignAll(alarm.offsetDetails ?? [{}]);
 
@@ -1783,6 +1799,7 @@ class AddOrUpdateAlarmController extends GetxController {
     
     final currentNow = now ?? DateTime.now();
     final persistence = resolvePersistenceSchedule(now: currentNow);
+    final sharedRingOn = isFutureDate.value || persistence.baseRingOn;
     final targetStorage = TimezoneUtils.resolveTargetStorageFields(
       selectedTime: selectedTime.value,
       selectedDate: selectedDate.value,
@@ -1790,7 +1807,7 @@ class AddOrUpdateAlarmController extends GetxController {
       isTimezoneEnabled: isTimezoneEnabled.value,
       targetTimezoneId: selectedTimezoneId.value,
       ringOn: isSharedAlarmEnabled.value
-          ? persistence.baseRingOn
+          ? sharedRingOn
           : persistence.ringOn,
     );
     syncUserOffsetDetails(persistence.effectiveDateTime);
@@ -1851,20 +1868,20 @@ class AddOrUpdateAlarmController extends GetxController {
       note: note.value,
       showMotivationalQuote: showMotivationalQuote.value,
       activityMonitor: isActivityMonitorenabled.value,
-      alarmDate: (isSharedAlarmEnabled.value && !persistence.baseRingOn)
+      alarmDate: (isSharedAlarmEnabled.value && !sharedRingOn)
           ? persistence.baseDate.toString().substring(0, 11)
           : persistence.date.toString().substring(0, 11),
       mainAlarmDate: isSharedAlarmEnabled.value
           ? persistence.baseDate.toString().substring(0, 11)
           : null,
-      mainRingOn: isSharedAlarmEnabled.value ? persistence.baseRingOn : null,
+      mainRingOn: isSharedAlarmEnabled.value ? sharedRingOn : null,
       profile: homeController.selectedProfile.value,
       isGuardian: isGuardian.value,
       guardianTimer: guardianTimer.value,
       guardian: guardian.value,
       isCall: isCall.value,
       ringOn: isSharedAlarmEnabled.value
-          ? persistence.baseRingOn
+          ? sharedRingOn
           : persistence.ringOn,
       isSunriseEnabled: isSunriseEnabled.value,
       sunriseDuration: sunriseDuration.value,

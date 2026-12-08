@@ -32,6 +32,16 @@ export const rescheduleAlarm = onCall(async (request, context) => {
     const changedUserName = changedUserData?.fullName || "Someone";
 
     const updatedMainAlarmTime = alarmData.alarmTime || alarmData.mainAlarmTime;
+    const baseDays = Array.isArray(alarmData.days) && alarmData.days.length === 7 ?
+      `${alarmData.days[6] ? "1" : "0"}` +
+      alarmData.days.slice(0, 6).map((d) => (d ? "1" : "0")).join("") :
+      "0000000";
+    const baseAlarmDate = String(alarmData.mainAlarmDate ?? alarmData.alarmDate ?? "").trim();
+    const baseRingOn = (alarmData.mainRingOn ?? alarmData.ringOn) ? "1" : "0";
+    const isTimezoneEnabled = alarmData.isTimezoneEnabled ? "1" : "0";
+    const timezoneId = String(alarmData.timezoneId ?? "");
+    const targetAlarmTime = String(alarmData.targetAlarmTime ?? "");
+    const targetAlarmDate = String(alarmData.targetAlarmDate ?? "");
     logger.info(`🕐 Using updated main alarm time: ${updatedMainAlarmTime}`);
 
     const messages = [];
@@ -59,6 +69,23 @@ export const rescheduleAlarm = onCall(async (request, context) => {
         triggerTimeForUser = `${newHours.toString().padStart(2, "0")}:` +
           `${newMinutes.toString().padStart(2, "0")}`;
       }
+
+      const offsetMinutesStr = String(userOffset.offsetDuration || 0);
+      const isOffsetBeforeStr = (userOffset.isOffsetBefore !== false &&
+          userOffset.isOffsetBefore !== 0) ? "true" : "false";
+      const authoritativeFields = {
+        hasAuthoritativeSchedule: "true",
+        days: baseDays,
+        alarmDate: baseAlarmDate,
+        ringOn: baseRingOn,
+        isTimezoneEnabled,
+        timezoneId,
+        targetAlarmTime,
+        targetAlarmDate,
+        mainAlarmTime: String(updatedMainAlarmTime || ""),
+        offsetMinutes: offsetMinutesStr,
+        isOffsetBefore: isOffsetBeforeStr,
+      };
 
       logger.info(`👤 User ${userId}: Main time ${updatedMainAlarmTime} → ` +
         `Trigger time ${triggerTimeForUser}`);
@@ -101,6 +128,7 @@ export const rescheduleAlarm = onCall(async (request, context) => {
             location: alarmData.location,
             weatherTypes: JSON.stringify(alarmData.weatherTypes),
             triggerTime: triggerTimeForUser,
+            ...authoritativeFields,
           },
         };
       } else {
@@ -121,6 +149,7 @@ export const rescheduleAlarm = onCall(async (request, context) => {
               location: alarmData.location,
               weatherTypes: JSON.stringify(alarmData.weatherTypes),
               triggerTime: triggerTimeForUser,
+              ...authoritativeFields,
             },
             notification: {
               title: "Shared Alarm Updated! 🔔",
@@ -160,6 +189,7 @@ export const rescheduleAlarm = onCall(async (request, context) => {
             location: alarmData.location,
             weatherTypes: JSON.stringify(alarmData.weatherTypes),
             triggerTime: triggerTimeForUser,
+            ...authoritativeFields,
           },
         };
       }
@@ -183,6 +213,7 @@ export const rescheduleAlarm = onCall(async (request, context) => {
             location: alarmData.location,
             weatherTypes: JSON.stringify(alarmData.weatherTypes),
             triggerTime: triggerTimeForUser,
+            ...authoritativeFields,
           },
         },
         apns: {
@@ -209,6 +240,7 @@ export const rescheduleAlarm = onCall(async (request, context) => {
           location: alarmData.location,
           weatherTypes: JSON.stringify(alarmData.weatherTypes),
           triggerTime: triggerTimeForUser,
+          ...authoritativeFields,
         },
       };
 

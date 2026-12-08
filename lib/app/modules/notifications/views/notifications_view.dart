@@ -501,40 +501,67 @@ class NotificationsView extends GetView<NotificationsController> {
                           );
                           debugPrint('🔄 Loading dialog shown');
                           
+                          bool alarmScheduled = true;
                           if (isAlarm) {
                             debugPrint('🔔 Accepting shared alarm...');
-                            await controller.acceptSharedALarm(
+                            final acceptance =
+                                await controller.acceptSharedALarm(
                               notification['owner'],
                               notification['AlarmName'],
                             );
-                            debugPrint('✅ Shared alarm accepted successfully');
+                            alarmScheduled = acceptance.scheduled;
+                            debugPrint(
+                              '✅ Shared alarm accepted (scheduled=$alarmScheduled)',
+                            );
                           } else {
                             debugPrint('📁 Importing profile...');
                             await controller.importProfile(
                               notification['owner'],
-                        notification['profileName'],
+                              notification['profileName'],
                             );
                             debugPrint('✅ Profile imported successfully');
                           }
-                          
+
                           debugPrint('🗑️ Removing notification item...');
                           await FirestoreDb.removeItem(notification);
                           debugPrint('✅ Notification item removed');
-                          
+
                           // Close all dialogs and navigate back to notifications
                           debugPrint('❌ Closing all dialogs');
                           Get.until((route) => !Get.isDialogOpen!);
-                          
-                          debugPrint('🎉 Showing success snackbar');
-                          Get.snackbar(
-                            'Success!',
-                            'Shared ${isAlarm ? 'alarm' : 'profile'} added successfully',
-                            backgroundColor: kprimaryColor.withOpacity(0.1),
-                            colorText: kprimaryColor,
-                            snackPosition: SnackPosition.TOP,
-                            margin: const EdgeInsets.all(16),
-                            borderRadius: 12,
-                          );
+
+                          debugPrint('🎉 Showing acceptance feedback snackbar');
+                          if (!isAlarm || alarmScheduled) {
+                            Get.snackbar(
+                              'Success!',
+                              'Shared ${isAlarm ? 'alarm' : 'profile'} added successfully',
+                              backgroundColor: kprimaryColor.withOpacity(0.1),
+                              colorText: kprimaryColor,
+                              snackPosition: SnackPosition.TOP,
+                              margin: const EdgeInsets.all(16),
+                              borderRadius: 12,
+                            );
+                          } else {
+                            Get.snackbar(
+                              'Shared Alarm Added',
+                              'Membership saved, but device scheduling is still syncing.',
+                              backgroundColor: Colors.orange.withOpacity(0.15),
+                              colorText: Colors.orange,
+                              snackPosition: SnackPosition.TOP,
+                              margin: const EdgeInsets.all(16),
+                              borderRadius: 12,
+                              duration: const Duration(seconds: 5),
+                              mainButton: TextButton(
+                                onPressed: () {
+                                  controller.homeController
+                                      .forceRefreshSharedAlarms(
+                                    preferServerFetch: true,
+                                  );
+                                },
+                                child: const Text('Refresh'),
+                              ),
+                            );
+                          }
                         } catch (e) {
                           debugPrint('❌ Error in accept button: $e');
                           debugPrint('❌ Stack trace: ${StackTrace.current}');

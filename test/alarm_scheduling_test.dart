@@ -13,8 +13,10 @@ import 'package:ultimate_alarm_clock/app/data/providers/get_storage_provider.dar
 import 'package:ultimate_alarm_clock/app/data/providers/isar_provider.dart';
 import 'package:ultimate_alarm_clock/app/modules/addOrUpdateAlarm/controllers/add_or_update_alarm_controller.dart';
 import 'package:ultimate_alarm_clock/app/modules/home/controllers/home_controller.dart';
+import 'package:ultimate_alarm_clock/app/modules/notifications/controllers/notifications_controller.dart';
 import 'package:ultimate_alarm_clock/app/modules/settings/controllers/settings_controller.dart';
 import 'package:ultimate_alarm_clock/app/modules/settings/controllers/theme_controller.dart';
+import 'package:ultimate_alarm_clock/app/modules/splashScreen/controllers/splash_screen_controller.dart';
 import 'package:timezone/timezone.dart' as tz;
 import 'package:ultimate_alarm_clock/app/utils/timezone_utils.dart';
 import 'package:ultimate_alarm_clock/app/utils/utils.dart';
@@ -3630,69 +3632,97 @@ void main() {
     test(
       'selectLatestAlarm finds dayOffset -2 occurrence across NY spring-forward without altering wantNextAlarm true',
       () {
+        final memberUser = UserModel(
+          id: 'member-dst',
+          fullName: 'Member DST',
+          firstName: 'Member',
+          lastName: 'DST',
+          email: 'member@example.com',
+        );
+
         // Base Saturday 23:15 EST in America/New_York + 1440m AFTER crosses
         // 2026-03-08 02:00 spring-forward and rings Monday 2026-03-09 00:15 EDT.
-        final satPlus1440 = AlarmModel.fromMap({
-          'alarmID': 'ny-sat-plus-1440',
-          'alarmTime': '00:15',
-          'mainAlarmTime': '23:15',
-          'minutesSinceMidnight': 15,
-          'days': [false, false, false, false, false, true, false], // Saturday (Mon-first)
-          'isEnabled': true,
-          'isSharedAlarmEnabled': true,
-          'isTimezoneEnabled': true,
-          'timezoneId': 'America/New_York',
-          'targetAlarmTime': '00:15',
-          'mainTargetAlarmTime': '23:15',
-        })
-          ..memberOffsetMinutes = 1440
-          ..memberOffsetBefore = false;
+        final satPlus1440 = AlarmModel.fromDocumentSnapshot(
+          documentSnapshot: _FakeDocumentSnapshot('doc-ny-sat-plus-1440', {
+            'alarmID': 'ny-sat-plus-1440',
+            'ownerId': 'owner-1',
+            'ownerName': 'Owner',
+            'alarmTime': '23:15',
+            'mainAlarmTime': '23:15',
+            'days': [false, false, false, false, false, true, false], // Saturday
+            'isEnabled': true,
+            'isSharedAlarmEnabled': true,
+            'isTimezoneEnabled': true,
+            'timezoneId': 'America/New_York',
+            'targetAlarmTime': '23:15',
+            'alarmDate': '',
+            'ringOn': false,
+            'offsetDetails': {
+              'member-dst': {
+                'offsetDuration': 1440,
+                'isOffsetBefore': false,
+                'offsettedTime': '00:15',
+              },
+            },
+          }),
+          user: memberUser,
+        );
 
-        // Decoy fired Sunday 2026-03-08 22:00 EDT (150m ago at Mon 00:30 EDT).
-        // Only if satPlus1440 resolves base Saturday (-2 days = 15m ago) will
-        // satPlus1440 beat this decoy.
-        final sun2200Decoy = AlarmModel.fromMap({
-          'alarmID': 'ny-sun-decoy',
-          'alarmTime': '22:00',
-          'mainAlarmTime': '22:00',
-          'minutesSinceMidnight': 22 * 60,
-          'days': [false, false, false, false, false, false, true], // Sunday (Mon-first)
+        // Decoy fires on Monday at 01:00 EDT (30m AFTER mon0030Edt), so if
+        // recent-occurrence lookback misses satPlus1440, upcoming order (30m vs
+        // 7d) picks this decoy instead of ny-sat-plus-1440.
+        final mon0100Decoy = AlarmModel.fromMap({
+          'alarmID': 'ny-mon-decoy',
+          'alarmTime': '01:00',
+          'mainAlarmTime': '01:00',
+          'minutesSinceMidnight': 60,
+          'days': [true, false, false, false, false, false, false], // Monday
           'isEnabled': true,
           'isTimezoneEnabled': true,
           'timezoneId': 'America/New_York',
-          'targetAlarmTime': '22:00',
+          'targetAlarmTime': '01:00',
         });
 
         // Base Monday 00:15 EDT - 1440m BEFORE rings Saturday 2026-03-07 23:15 EST.
-        final monMinus1440 = AlarmModel.fromMap({
-          'alarmID': 'ny-mon-minus-1440',
-          'alarmTime': '23:15',
-          'mainAlarmTime': '00:15',
-          'minutesSinceMidnight': 23 * 60 + 15,
-          'days': [true, false, false, false, false, false, false], // Monday (Mon-first)
-          'isEnabled': true,
-          'isSharedAlarmEnabled': true,
-          'isTimezoneEnabled': true,
-          'timezoneId': 'America/New_York',
-          'targetAlarmTime': '23:15',
-          'mainTargetAlarmTime': '00:15',
-        })
-          ..memberOffsetMinutes = 1440
-          ..memberOffsetBefore = true;
+        final monMinus1440 = AlarmModel.fromDocumentSnapshot(
+          documentSnapshot: _FakeDocumentSnapshot('doc-ny-mon-minus-1440', {
+            'alarmID': 'ny-mon-minus-1440',
+            'ownerId': 'owner-1',
+            'ownerName': 'Owner',
+            'alarmTime': '00:15',
+            'mainAlarmTime': '00:15',
+            'days': [true, false, false, false, false, false, false], // Monday
+            'isEnabled': true,
+            'isSharedAlarmEnabled': true,
+            'isTimezoneEnabled': true,
+            'timezoneId': 'America/New_York',
+            'targetAlarmTime': '00:15',
+            'alarmDate': '',
+            'ringOn': false,
+            'offsetDetails': {
+              'member-dst': {
+                'offsetDuration': 1440,
+                'isOffsetBefore': true,
+                'offsettedTime': '23:15',
+              },
+            },
+          }),
+          user: memberUser,
+        );
 
-        final sat2100Decoy = AlarmModel.fromMap({
+        // Decoy fires Saturday at 23:55 EST (25m AFTER sat2330Est), beating 7d upcoming order.
+        final sat2355Decoy = AlarmModel.fromMap({
           'alarmID': 'ny-sat-decoy',
-          'alarmTime': '21:00',
-          'mainAlarmTime': '21:00',
-          'minutesSinceMidnight': 21 * 60,
-          'days': [false, false, false, false, false, true, false], // Saturday (Mon-first)
+          'alarmTime': '23:55',
+          'mainAlarmTime': '23:55',
+          'minutesSinceMidnight': 23 * 60 + 55,
+          'days': [false, false, false, false, false, true, false], // Saturday
           'isEnabled': true,
           'isTimezoneEnabled': true,
           'timezoneId': 'America/New_York',
-          'targetAlarmTime': '21:00',
+          'targetAlarmTime': '23:55',
         });
 
-        // At Monday 2026-03-09 00:30 EDT (04:30 UTC), Saturday base is dayOffset = -2.
         final fallbackRecord = _buildAlarm(
           id: 'fallback',
           hour: 0,
@@ -3703,46 +3733,48 @@ void main() {
 
         final mon0030Edt = DateTime.utc(2026, 3, 9, 4, 30).toLocal();
         final recentPositive = Utils.selectLatestAlarm(
-          [sun2200Decoy, satPlus1440],
+          [mon0100Decoy, satPlus1440],
           fallbackRecord,
           wantNextAlarm: false,
           now: mon0030Edt,
         );
-        expect(recentPositive.alarmID, 'ny-sat-plus-1440');
-        expect(recentPositive.minutesSinceMidnight, 15);
+        expect(recentPositive.firestoreId, 'doc-ny-sat-plus-1440');
+        expect(recentPositive.mainTargetAlarmTime, '23:15');
 
-        // Before Monday 00:15 EDT (at 00:00 EDT = 04:00 UTC), wantNextAlarm: true stays intact.
+        // Forward trigger before Monday 00:15 EDT (at 00:00 EDT = 04:00 UTC) resolves to exact instant.
         final mon0000Edt = DateTime.utc(2026, 3, 9, 4, 0).toLocal();
-        final upcomingPositive = Utils.selectLatestAlarm(
-          [satPlus1440],
-          fallbackRecord,
-          wantNextAlarm: true,
+        final nextPositiveTrigger = Utils.getNextOccurrenceDateTime(
+          satPlus1440,
           now: mon0000Edt,
+          treatCurrentMinuteAsPassed: true,
         );
-        expect(upcomingPositive.alarmID, 'ny-sat-plus-1440');
-        expect(upcomingPositive.minutesSinceMidnight, 15);
+        expect(
+          nextPositiveTrigger.toUtc(),
+          DateTime.utc(2026, 3, 9, 4, 15),
+        );
 
         // At Saturday 2026-03-07 23:30 EST (2026-03-08 04:30 UTC), Monday 00:15 EDT - 1440m
-        // fired 15m ago (Saturday 23:15 EST), beating Saturday 21:00 EST (150m ago).
+        // fired 15m ago (Saturday 23:15 EST), beating Saturday 23:55 EST upcoming fallback.
         final sat2330Est = DateTime.utc(2026, 3, 8, 4, 30).toLocal();
         final recentNegative = Utils.selectLatestAlarm(
-          [sat2100Decoy, monMinus1440],
+          [sat2355Decoy, monMinus1440],
           fallbackRecord,
           wantNextAlarm: false,
           now: sat2330Est,
         );
-        expect(recentNegative.alarmID, 'ny-mon-minus-1440');
-        expect(recentNegative.minutesSinceMidnight, 23 * 60 + 15);
+        expect(recentNegative.firestoreId, 'doc-ny-mon-minus-1440');
+        expect(recentNegative.mainTargetAlarmTime, '00:15');
 
         final sat2300Est = DateTime.utc(2026, 3, 8, 4, 0).toLocal();
-        final upcomingNegative = Utils.selectLatestAlarm(
-          [monMinus1440],
-          fallbackRecord,
-          wantNextAlarm: true,
+        final nextNegativeTrigger = Utils.getNextOccurrenceDateTime(
+          monMinus1440,
           now: sat2300Est,
+          treatCurrentMinuteAsPassed: true,
         );
-        expect(upcomingNegative.alarmID, 'ny-mon-minus-1440');
-        expect(upcomingNegative.minutesSinceMidnight, 23 * 60 + 15);
+        expect(
+          nextNegativeTrigger.toUtc(),
+          DateTime.utc(2026, 3, 8, 4, 15),
+        );
       },
     );
   });
@@ -4178,6 +4210,303 @@ void main() {
           messenger.setMockMethodCallHandler(secureStorageChannel, null);
           Get.reset();
         }
+      },
+    );
+  });
+
+  group('PR #3 review regression guards', () {
+    test(
+      'undated shared before-offset crossing midnight backward keeps isFutureDate false while restoring picker',
+      () {
+        final mondayMorning = DateTime(2026, 12, 7, 10, 0);
+        // Wednesday-only 00:15 base with 30-min before-offset => member clock 23:45, no stored dates.
+        final restored = TimezoneUtils.restoreEditorScheduleFromLocal(
+          storedAlarmDate: null,
+          storedAlarmTime: const TimeOfDay(hour: 23, minute: 45),
+          storedMainAlarmTime: const TimeOfDay(hour: 0, minute: 15),
+          storedMainAlarmDate: null,
+          isSharedAlarmEnabled: true,
+          offsetDuration: 30,
+          isOffsetBefore: true,
+          storedRingOn: false,
+          isTimezoneEnabled: false,
+          targetTimezoneId: '',
+          localTimezoneId: '',
+          now: mondayMorning,
+        );
+
+        expect(restored.isFutureDate, isFalse);
+        expect(restored.selectedDate, DateTime(2026, 12, 8));
+        expect(restored.selectedTime.hour, 0);
+        expect(restored.selectedTime.minute, 15);
+      },
+    );
+
+    test(
+      'explicit Ring On date with pending after-offset preserves ringOn/mainRingOn while malformed base time restores target',
+      () {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        const secureStorageChannel = MethodChannel(
+          'plugins.it_nomads.com/flutter_secure_storage',
+        );
+        const prefsChannel = MethodChannel(
+          'plugins.flutter.io/shared_preferences',
+        );
+        const ulticlockChannel = MethodChannel('ulticlock');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(secureStorageChannel, (_) async => null);
+        messenger.setMockMethodCallHandler(
+          prefsChannel,
+          (call) async => call.method == 'getAll' ? <String, dynamic>{} : true,
+        );
+        messenger.setMockMethodCallHandler(ulticlockChannel, (_) async => null);
+        Get.testMode = true;
+        Get.put(GetStorageProvider());
+        Get.put(ThemeController());
+        Get.put<HomeController>(_StubHomeController());
+        Get.put<SettingsController>(_StubSettingsController());
+        try {
+          // 1. Explicit Ring On intent preserved independently of passed base occurrence
+          final controller = AddOrUpdateAlarmController();
+          controller.isSharedAlarmEnabled.value = true;
+          controller.userId.value = 'member-after';
+          controller.userModel.value = UserModel(
+            id: 'member-after',
+            fullName: 'After Member',
+            firstName: 'After',
+            lastName: 'Member',
+            email: 'after@example.com',
+          );
+          controller.deviceTimezoneId.value = 'America/New_York';
+          controller.isTimezoneEnabled.value = true;
+          controller.selectedTimezoneId.value = 'UTC';
+          controller.selectedDate.value = DateTime(2026, 6, 9);
+          controller.selectedTime.value = DateTime(2026, 6, 9, 2, 30);
+          controller.isFutureDate.value = true;
+          controller.offsetDuration.value = 60;
+          controller.isOffsetBefore.value = false;
+          controller.repeatDays.assignAll([
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+          ]);
+
+          final savedWithExplicitDate = controller.updatedAlarmModel(
+            now: DateTime.utc(2026, 6, 9, 3, 0).toLocal(), // June 8 23:00 EDT
+          );
+          expect(savedWithExplicitDate.ringOn, isTrue);
+          expect(savedWithExplicitDate.mainRingOn, isTrue);
+
+          // Undated offset rollover still leaves group Ring On false
+          controller.isTimezoneEnabled.value = false;
+          controller.isFutureDate.value = false;
+          controller.selectedDate.value = DateTime(2026, 6, 8);
+          controller.selectedTime.value = DateTime(2026, 6, 8, 23, 30);
+          final savedUndatedRollover = controller.updatedAlarmModel(
+            now: DateTime(2026, 6, 8, 12, 0),
+          );
+          expect(savedUndatedRollover.ringOn, isFalse);
+          expect(savedUndatedRollover.mainRingOn, isFalse);
+
+          // 2. Malformed mainAlarmTime + alarmTime restores direct target schedule cleanly
+          final malformedController = AddOrUpdateAlarmController();
+          malformedController.isSharedAlarmEnabled.value = true;
+          malformedController.alarmRecord.value = AlarmModel.fromMap({
+            'alarmID': 'shared-malformed-base',
+            'ownerId': 'owner-1',
+            'ownerName': 'Owner',
+            'alarmTime': 'bad-local',
+            'mainAlarmTime': 'bad-time',
+            'isTimezoneEnabled': true,
+            'timezoneId': 'America/New_York',
+            'targetAlarmTime': '14:30',
+            'targetAlarmDate': '2026-12-10',
+            'alarmDate': '',
+            'ringOn': false,
+            'days': List<bool>.filled(7, false),
+            'isEnabled': true,
+            'isSharedAlarmEnabled': true,
+          });
+          malformedController.isTimezoneEnabled.value = true;
+          malformedController.selectedTimezoneId.value = 'America/New_York';
+          malformedController.loadSharedScheduleFromAlarm(
+            malformedController.alarmRecord.value,
+          );
+          malformedController.applyStoredScheduleRestoration(
+            localTimezoneId: 'UTC',
+            now: DateTime(2026, 12, 8, 10, 0),
+          );
+          expect(malformedController.selectedTime.value.hour, 14);
+          expect(malformedController.selectedTime.value.minute, 30);
+        } finally {
+          messenger.setMockMethodCallHandler(secureStorageChannel, null);
+          messenger.setMockMethodCallHandler(prefsChannel, null);
+          messenger.setMockMethodCallHandler(ulticlockChannel, null);
+          Get.reset();
+        }
+      },
+    );
+
+    test(
+      'pending local ignore exclusion hides ignored schedule and allows edited schedule for same alarmID',
+      () {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        const secureStorageChannel = MethodChannel(
+          'plugins.it_nomads.com/flutter_secure_storage',
+        );
+        const prefsChannel = MethodChannel(
+          'plugins.flutter.io/shared_preferences',
+        );
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(
+          secureStorageChannel,
+          (_) async => null,
+        );
+        messenger.setMockMethodCallHandler(
+          prefsChannel,
+          (call) async => call.method == 'getAll' ? <String, dynamic>{} : true,
+        );
+        Get.testMode = true;
+        Get.put<GetStorageProvider>(_TestGetStorageProvider());
+        Get.put<ThemeController>(_TestThemeController());
+        try {
+          final homeController = HomeController();
+          final original = _buildAlarm(
+            id: 'local-1',
+            hour: 7,
+            minute: 30,
+            days: List<bool>.filled(7, false),
+          );
+          final backup = _buildAlarm(
+            id: 'local-2',
+            hour: 8,
+            minute: 30,
+            days: List<bool>.filled(7, false),
+          );
+          final fallback = _buildAlarm(
+            id: 'fallback',
+            hour: 0,
+            minute: 0,
+            days: List<bool>.filled(7, false),
+            isEnabled: false,
+          )..minutesSinceMidnight = -1;
+
+          homeController.markPendingIgnoredLocalAlarm(original);
+          final selected = Utils.selectLatestAlarm(
+            [original, backup],
+            fallback,
+            wantNextAlarm: true,
+            isExcluded: homeController.isIgnoredLocalAlarmBlocked,
+            now: DateTime(2026, 12, 8, 6, 0),
+          );
+          expect(selected.alarmID, 'local-2');
+
+          final edited = _buildAlarm(
+            id: 'local-1',
+            hour: 7,
+            minute: 45,
+            days: List<bool>.filled(7, false),
+          );
+          final selectedAfterEdit = Utils.selectLatestAlarm(
+            [edited, backup],
+            fallback,
+            wantNextAlarm: true,
+            isExcluded: homeController.isIgnoredLocalAlarmBlocked,
+            now: DateTime(2026, 12, 8, 6, 0),
+          );
+          expect(selectedAfterEdit.alarmID, 'local-1');
+        } finally {
+          messenger.setMockMethodCallHandler(prefsChannel, null);
+          messenger.setMockMethodCallHandler(secureStorageChannel, null);
+          Get.reset();
+        }
+      },
+    );
+
+    test(
+      'SplashScreenController.shouldSkipStaleTrigger guards stamped local triggers without skipping late unchanged triggers',
+      () {
+        final editedLocal = _buildAlarm(
+          id: 'local-edited',
+          hour: 9,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+        );
+        final now = DateTime.now();
+        final today0800 = DateTime(now.year, now.month, now.day, 8, 0);
+        final next0900 = Utils.getNextOccurrenceDateTime(
+          editedLocal,
+          now: now.subtract(const Duration(minutes: 1)),
+          treatCurrentMinuteAsPassed: false,
+        );
+
+        expect(
+          SplashScreenController.shouldSkipStaleTrigger(
+            alarm: editedLocal,
+            scheduledTriggerAtMs: today0800.millisecondsSinceEpoch,
+          ),
+          isTrue,
+        );
+        expect(
+          SplashScreenController.shouldSkipStaleTrigger(
+            alarm: editedLocal,
+            scheduledTriggerAtMs: next0900.millisecondsSinceEpoch,
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'NotificationsController.scheduleAlarmWithChannel treats stale_discarded separately from acceptance',
+      () async {
+        final sharedAlarm = AlarmModel.fromMap({
+          'firestoreId': 'shared-accept-1',
+          'alarmID': 'local-accept-1',
+          'ownerId': 'owner-1',
+          'ownerName': 'Owner',
+          'alarmTime': '09:00',
+          'mainAlarmTime': '09:00',
+          'minutesSinceMidnight': 540,
+          'days': List<bool>.filled(7, false),
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+        });
+        var cacheUpdates = 0;
+        var trackingUpdates = 0;
+        var refreshRequests = 0;
+
+        final result = await NotificationsController.scheduleAlarmWithChannel(
+          alarm: sharedAlarm,
+          intervalToAlarm: 60000,
+          nextOccurrence: DateTime(2026, 12, 8, 9, 0),
+          invokeScheduleAlarm: (_) async => {'status': 'stale_discarded'},
+          updateCache: (_, __, ___) async {
+            cacheUpdates++;
+          },
+          updateTracking: ({
+            required String alarmId,
+            required TimeOfDay alarmTime,
+            required DateTime occurrence,
+          }) {
+            trackingUpdates++;
+          },
+          requestRefresh: () async {
+            refreshRequests++;
+          },
+        );
+
+        expect(result.scheduled, isFalse);
+        expect(result.staleDiscarded, isTrue);
+        expect(cacheUpdates, 0);
+        expect(trackingUpdates, 0);
+        expect(refreshRequests, 1);
       },
     );
   });

@@ -367,9 +367,12 @@ class AlarmModel {
     }
   }
 
-  AlarmModel fromMapSQFlite(Map<String, dynamic> map) {
+  factory AlarmModel.fromMapSQFlite(Map<String, dynamic> map) {
+    final rawFirestoreId = map['firestoreId']?.toString();
     return AlarmModel(
-      firestoreId: map['firestoreId']?.toString(),
+      firestoreId: (rawFirestoreId != null && rawFirestoreId.isNotEmpty)
+          ? rawFirestoreId
+          : null,
       alarmTime: map['alarmTime'],
       alarmID: map['alarmID'],
       isEnabled: map['isEnabled'] == 1,
@@ -382,7 +385,7 @@ class AlarmModel {
       location: map['location'],
       activityInterval: map['activityInterval'],
       minutesSinceMidnight: map['minutesSinceMidnight'],
-      days: stringToBoolList(map['days']),
+      days: decodeSqlDays(map['days']?.toString() ?? '0000000'),
       weatherTypes: List<int>.from(jsonDecode(map['weatherTypes'])),
       isMathsEnabled: map['isMathsEnabled'] == 1,
       mathsDifficulty: map['mathsDifficulty'],
@@ -694,11 +697,17 @@ class AlarmModel {
     return rotatedList.map((b) => b ? '1' : '0').join();
   }
 
-  List<bool> stringToBoolList(String s) {
-    // Rotate the string to start with Monday
+  static List<bool> decodeSqlDays(String s) {
+    if (s.length != 7) {
+      return List<bool>.filled(7, false);
+    }
+    // Rotate the Sunday-first SQLite mask to start with Monday
     final rotatedString = s.substring(1) + s[0];
-    // Convert the rotated string to a list of boolean values
     return rotatedString.split('').map((c) => c == '1').toList();
+  }
+
+  List<bool> stringToBoolList(String s) {
+    return decodeSqlDays(s);
   }
 
   static bool _asBool(dynamic value, bool fallback) {

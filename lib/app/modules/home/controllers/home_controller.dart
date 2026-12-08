@@ -125,6 +125,7 @@ class HomeController extends GetxController {
   Timer? _dismissedAlarmsCleanupTimer;
   final Map<String, ({AlarmModel snapshot, bool pendingRetry})>
       _ignoredSharedAlarms = {};
+  final Map<String, AlarmModel> _pendingIgnoredLocalAlarms = {};
 
   
   late StreamSubscription<QuerySnapshot> _sharedAlarmSubscription;
@@ -648,36 +649,56 @@ class HomeController extends GetxController {
   }
 
   
-  Future<void> forceRefreshSharedAlarms() async {
+  Future<void> forceRefreshSharedAlarms({
+    bool preferServerFetch = true,
+  }) async {
     if (userModel.value == null) return;
-    
+
     try {
-      debugPrint('🔄 Force refreshing shared alarms on app startup...');
-      
-  
-      QuerySnapshot sharedAlarmsSnapshot = await FirebaseFirestore.instance
+      debugPrint('🔄 Force refreshing shared alarms from Firestore...');
+
+      int? authoritativeServerFetchStartedAtMs;
+      QuerySnapshot sharedAlarmsSnapshot;
+      final query = FirebaseFirestore.instance
           .collection('sharedAlarms')
           .where(Filter.or(
             Filter('sharedUserIds', arrayContains: userModel.value!.id),
             Filter('ownerId', isEqualTo: userModel.value!.id),
           ))
-          .where('isEnabled', isEqualTo: true)
-          .get();
-      
-      debugPrint('📊 Found ${sharedAlarmsSnapshot.docs.length} enabled shared alarms in Firestore');
-      
+          .where('isEnabled', isEqualTo: true);
+      if (preferServerFetch) {
+        try {
+          final fetchStartedAtMs = DateTime.now().millisecondsSinceEpoch;
+          sharedAlarmsSnapshot =
+              await query.get(const GetOptions(source: Source.server));
+          authoritativeServerFetchStartedAtMs = fetchStartedAtMs;
+        } catch (e) {
+          debugPrint(
+            '⚠️ Server fetch unavailable during shared refresh ($e); falling back to local cache',
+          );
+          sharedAlarmsSnapshot = await query.get();
+        }
+      } else {
+        sharedAlarmsSnapshot = await query.get();
+      }
+
+      debugPrint(
+        '📊 Found ${sharedAlarmsSnapshot.docs.length} enabled shared alarms in Firestore',
+      );
+
       if (sharedAlarmsSnapshot.docs.isEmpty) {
-        debugPrint('❌ No shared alarms found, clearing cache');
-        await clearSharedAlarmCache();
+        if (authoritativeServerFetchStartedAtMs != null || !preferServerFetch) {
+          debugPrint('❌ No shared alarms found, clearing cache');
+          await clearSharedAlarmCache();
+        }
         return;
       }
-      
-      
+
       AlarmModel? latestSharedAlarm;
       DateTime? latestOccurrence;
       int shortestInterval = -1;
       final now = DateTime.now();
-      
+
       for (DocumentSnapshot doc in sharedAlarmsSnapshot.docs) {
         try {
           if (FirestoreDb.isDocDismissedByUser(doc, userModel.value!.id)) {
@@ -693,18 +714,20 @@ class HomeController extends GetxController {
               isBlockedSharedAlarm(alarm.firestoreId)) {
             continue;
           }
-      
+
           final nextOccurrence = Utils.getNextOccurrenceDateTime(
             alarm,
             now: now,
             treatCurrentMinuteAsPassed: true,
           );
           int intervalToAlarm = nextOccurrence.difference(now).inMilliseconds;
-          
-          debugPrint('⏰ Checking alarm ${alarm.firestoreId}: ${alarm.alarmTime}, interval: ${intervalToAlarm}ms');
-          
-      
-          if (intervalToAlarm > 0 && (shortestInterval == -1 || intervalToAlarm < shortestInterval)) {
+
+          debugPrint(
+            '⏰ Checking alarm ${alarm.firestoreId}: ${alarm.alarmTime}, interval: ${intervalToAlarm}ms',
+          );
+
+          if (intervalToAlarm > 0 &&
+              (shortestInterval == -1 || intervalToAlarm < shortestInterval)) {
             latestSharedAlarm = alarm;
             latestOccurrence = nextOccurrence;
             shortestInterval = intervalToAlarm;
@@ -714,30 +737,36 @@ class HomeController extends GetxController {
           debugPrint('❌ Error processing shared alarm ${doc.id}: $e');
         }
       }
-      
+
       if (latestSharedAlarm != null && shortestInterval > 0) {
-        debugPrint('🎯 Selected shared alarm: ${latestSharedAlarm.alarmTime} (ID: ${latestSharedAlarm.firestoreId})');
+        debugPrint(
+          '🎯 Selected shared alarm: ${latestSharedAlarm.alarmTime} (ID: ${latestSharedAlarm.firestoreId})',
+        );
         final sharedId = latestSharedAlarm.firestoreId ?? '';
         if (lastScheduledAlarmId != sharedId ||
             lastScheduledAlarmOccurrence != latestOccurrence) {
           clearAlarmTracking(sharedId, true);
         }
 
-        await updateSharedAlarmCache(
+        // Commit schedule and recovery metadata atomically under native
+        // sharedCacheLock without overwriting an active FCM_ARMED timer.
+        await scheduleAlarmIfNeeded(
           latestSharedAlarm,
-          shortestInterval,
-          scheduledTriggerAtMs: latestOccurrence?.millisecondsSinceEpoch,
+          true,
+          authoritativeServerFetchStartedAtMs:
+              authoritativeServerFetchStartedAtMs,
+          triggerRefreshOnBlocked: false,
         );
-        debugPrint('✅ Updated shared alarm cache with latest data: ${latestSharedAlarm.alarmTime}');
-        
-      
+
         refreshTimer = true;
         refreshUpcomingAlarms();
-      } else {
-        debugPrint('⏰ No valid shared alarms found or all are in the past, clearing cache');
+      } else if (authoritativeServerFetchStartedAtMs != null ||
+          !preferServerFetch) {
+        debugPrint(
+          '⏰ No valid shared alarms found or all are in the past, clearing cache',
+        );
         await clearSharedAlarmCache();
       }
-      
     } catch (e) {
       debugPrint('❌ Error force refreshing shared alarms: $e');
     }
@@ -748,6 +777,8 @@ class HomeController extends GetxController {
     AlarmModel sharedAlarm,
     int intervalToAlarm, {
     int? scheduledTriggerAtMs,
+    int? authoritativeServerFetchStartedAtMs,
+    String? userId,
   }) {
     final hasRepeatDays = sharedAlarm.days.any((day) => day);
     final useRepeatingOffset =
@@ -773,6 +804,11 @@ class HomeController extends GetxController {
       'intervalToAlarm': intervalToAlarm,
       if (scheduledTriggerAtMs != null && scheduledTriggerAtMs > 0)
         'scheduledTriggerAtMs': scheduledTriggerAtMs,
+      if (authoritativeServerFetchStartedAtMs != null &&
+          authoritativeServerFetchStartedAtMs > 0)
+        'authoritativeServerFetchStartedAtMs':
+            authoritativeServerFetchStartedAtMs,
+      if (userId != null && userId.isNotEmpty) 'userId': userId,
       'isActivityEnabled': sharedAlarm.isActivityEnabled,
       'isLocationEnabled': sharedAlarm.isLocationEnabled,
       'location': sharedAlarm.location,
@@ -799,6 +835,8 @@ class HomeController extends GetxController {
     int intervalToAlarm, {
     required bool isShared,
     int? scheduledTriggerAtMs,
+    int? authoritativeServerFetchStartedAtMs,
+    String? userId,
   }) {
     final alarmId = isShared ? (alarm.firestoreId ?? '') : alarm.alarmID;
     final hasRepeatDays = alarm.days.any((day) => day);
@@ -829,6 +867,12 @@ class HomeController extends GetxController {
       'intervalToAlarm': intervalToAlarm,
       if (scheduledTriggerAtMs != null && scheduledTriggerAtMs > 0)
         'scheduledTriggerAtMs': scheduledTriggerAtMs,
+      if (isShared &&
+          authoritativeServerFetchStartedAtMs != null &&
+          authoritativeServerFetchStartedAtMs > 0)
+        'authoritativeServerFetchStartedAtMs':
+            authoritativeServerFetchStartedAtMs,
+      if (isShared && userId != null && userId.isNotEmpty) 'userId': userId,
       'location': alarm.location,
       'weatherTypes': jsonEncode(alarm.weatherTypes),
       'alarmID': alarmId,
@@ -853,6 +897,8 @@ class HomeController extends GetxController {
     AlarmModel sharedAlarm,
     int intervalToAlarm, {
     int? scheduledTriggerAtMs,
+    int? authoritativeServerFetchStartedAtMs,
+    String? userId,
   }) async {
     try {
       await alarmChannel.invokeMethod(
@@ -861,6 +907,9 @@ class HomeController extends GetxController {
           sharedAlarm,
           intervalToAlarm,
           scheduledTriggerAtMs: scheduledTriggerAtMs,
+          authoritativeServerFetchStartedAtMs:
+              authoritativeServerFetchStartedAtMs,
+          userId: userId ?? userModel.value?.id,
         ),
       );
       debugPrint('✅ Updated native SharedPreferences cache for shared alarm');
@@ -906,6 +955,11 @@ class HomeController extends GetxController {
         targetAlarm,
         repairSqliteOnly: repairSqliteOnly,
       );
+      if (retryOutcome.isarCommitted ||
+          retryOutcome.persisted ||
+          retryOutcome.conflicted) {
+        clearPendingIgnoredLocalAlarm(targetAlarm.alarmID);
+      }
       if (retryOutcome.persisted || retryOutcome.conflicted) {
         if (onSettled != null) {
           await onSettled();
@@ -990,6 +1044,11 @@ class HomeController extends GetxController {
     if (!targetAlarm.isSharedAlarmEnabled) {
       final outcome = await IsarDb.disableLocalAlarm(targetAlarm);
       if (!outcome.persisted && !outcome.conflicted) {
+        if (!outcome.isarCommitted) {
+          markPendingIgnoredLocalAlarm(targetAlarm);
+        } else {
+          clearPendingIgnoredLocalAlarm(targetAlarm.alarmID);
+        }
         _scheduleLocalDisableRetry(
           targetAlarm,
           repairSqliteOnly: outcome.isarCommitted,
@@ -997,6 +1056,7 @@ class HomeController extends GetxController {
         );
         return targetId.isNotEmpty ? targetId : null;
       }
+      clearPendingIgnoredLocalAlarm(targetAlarm.alarmID);
       return null;
     }
 
@@ -1518,8 +1578,11 @@ class HomeController extends GetxController {
         // Get local non-shared alarms from Isar and schedule immediately so
         // multi-round Firestore shared candidate selection cannot push local
         // scheduling past an imminent trigger minute.
-        AlarmModel isarLatestAlarm =
-            await IsarDb.getLatestAlarm(alarmRecord, true);
+        AlarmModel isarLatestAlarm = await IsarDb.getLatestAlarm(
+          alarmRecord,
+          true,
+          isExcluded: isIgnoredLocalAlarmBlocked,
+        );
 
         if (isarLatestAlarm.minutesSinceMidnight >= 0 && isarLatestAlarm.isEnabled) {
           await scheduleAlarmIfNeeded(isarLatestAlarm, false);
@@ -1767,12 +1830,24 @@ class HomeController extends GetxController {
       return;
     }
     _lastNativeRefreshRequestMs = nowMs;
-    unawaited(forceRefreshSharedAlarms());
+    unawaited(forceRefreshSharedAlarms(preferServerFetch: true));
   }
 
-  Future<void> scheduleAlarmIfNeeded(AlarmModel alarm, bool isShared) async {
+  Future<void> scheduleAlarmIfNeeded(
+    AlarmModel alarm,
+    bool isShared, {
+    int? authoritativeServerFetchStartedAtMs,
+    bool triggerRefreshOnBlocked = true,
+  }) async {
     if (!alarm.isEnabled) {
       debugPrint('Alarm is disabled, not scheduling: ${alarm.alarmTime}');
+      return;
+    }
+
+    if (!isShared && isIgnoredLocalAlarmBlocked(alarm)) {
+      debugPrint(
+        'Ignored local alarm disable pending, not scheduling: ${alarm.alarmTime}',
+      );
       return;
     }
 
@@ -1818,6 +1893,10 @@ class HomeController extends GetxController {
           {
             'alarmID': alarmId,
             'scheduledTriggerAtMs': nextOccurrence.millisecondsSinceEpoch,
+            if (authoritativeServerFetchStartedAtMs != null &&
+                authoritativeServerFetchStartedAtMs > 0)
+              'authoritativeServerFetchStartedAtMs':
+                  authoritativeServerFetchStartedAtMs,
           },
         );
         final resyncState = parseNativeSharedResync(rawResync);
@@ -1825,7 +1904,9 @@ class HomeController extends GetxController {
           debugPrint(
             'Newer native FCM shared schedule active; refusing to overwrite with stale candidate $alarmId ($nextOccurrence)',
           );
-          _triggerDebouncedNativeSharedRefresh();
+          if (triggerRefreshOnBlocked) {
+            _triggerDebouncedNativeSharedRefresh();
+          }
           return;
         }
         nativeResyncPending = resyncState.needsResync;
@@ -1883,6 +1964,9 @@ class HomeController extends GetxController {
           intervalToAlarm,
           isShared: isShared,
           scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
+          authoritativeServerFetchStartedAtMs:
+              authoritativeServerFetchStartedAtMs,
+          userId: userModel.value?.id,
         ),
       );
       final outcome = parseScheduleAlarmOutcome(rawOutcome);
@@ -1890,7 +1974,7 @@ class HomeController extends GetxController {
         debugPrint(
           'Native scheduleAlarm did not arm ${isShared ? "shared" : "local"} alarm $alarmId ($rawOutcome); skipping tracking update',
         );
-        if (isShared && outcome.isBlockedNewerNative) {
+        if (isShared && outcome.isBlockedNewerNative && triggerRefreshOnBlocked) {
           _triggerDebouncedNativeSharedRefresh();
         }
         return;
@@ -1943,6 +2027,7 @@ class HomeController extends GetxController {
     // Clear data structures
     recentlyDismissedAlarmIds.clear();
     _ignoredSharedAlarms.clear();
+    _pendingIgnoredLocalAlarms.clear();
     
     // Dispose of text controllers
     alarmIdController.dispose();
@@ -2463,6 +2548,29 @@ class HomeController extends GetxController {
     return recentlyDismissedAlarmIds.contains(firestoreId);
   }
 
+  void markPendingIgnoredLocalAlarm(AlarmModel alarm) {
+    final id = alarm.alarmID;
+    if (id.isEmpty) return;
+    _pendingIgnoredLocalAlarms[id] = alarm;
+  }
+
+  void clearPendingIgnoredLocalAlarm(String? alarmId) {
+    if (alarmId == null || alarmId.isEmpty) return;
+    _pendingIgnoredLocalAlarms.remove(alarmId);
+  }
+
+  bool isIgnoredLocalAlarmBlocked(AlarmModel alarm) {
+    final id = alarm.alarmID;
+    if (id.isEmpty) return false;
+    final snapshot = _pendingIgnoredLocalAlarms[id];
+    if (snapshot == null) return false;
+    if (Utils.hasMatchingAlarmSchedule(alarm, snapshot)) {
+      return true;
+    }
+    _pendingIgnoredLocalAlarms.remove(id);
+    return false;
+  }
+
   /// Tracks an ignored non-repeating shared alarm across stale async reads
   /// until Firestore reflects the disabled state or a newer edit supersedes it.
   void markIgnoredSharedAlarm(
@@ -2507,6 +2615,8 @@ class HomeController extends GetxController {
     if (alarmId != null) {
       if (isShared) {
         clearIgnoredSharedAlarm(alarmId);
+      } else {
+        clearPendingIgnoredLocalAlarm(alarmId);
       }
       clearAlarmTracking(alarmId, isShared);
     }

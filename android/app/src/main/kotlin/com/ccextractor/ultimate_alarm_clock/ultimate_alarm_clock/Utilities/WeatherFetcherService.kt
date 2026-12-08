@@ -194,112 +194,27 @@ class WeatherFetcherService() : Service() {
         currentAttempt: Int,
         startId: Int
     ) {
-        var currentWeather = ""
-        val logdbHelper = LogDatabaseHelper(this@WeatherFetcherService)
-        
         val gsonRequest = GsonRequest(weatherUrl, WeatherModel::class.java,
             { response ->
                 Log.d("WeatherFetcherService", "Weather API response received successfully")
-                
-                if(response.current?.rain!! >0 && response.current?.windSpeed10m!! > 40.0){
-                    currentWeather="stormy"
-                }
-                else if(response.current?.rain!! >0)
-                {
-                    currentWeather="rainy"
-                }
-                else if(response.current?.cloudCover!! >60){
-                    currentWeather="cloudy"
-                }
-                else if(response.current?.windSpeed10m!! > 20.0){
-                    currentWeather="windy"
-                }
-                else{
-                    currentWeather="sunny"
-                }
-                
+
+                val currentWeather = SmartControlCombinationService.classifyWeather(
+                    rain = response.current?.rain ?: 0.0,
+                    cloudCover = response.current?.cloudCover ?: 0,
+                    windSpeed10m = response.current?.windSpeed10m ?: 0.0
+                )
                 Log.d("Weather", "Current weather: $currentWeather")
                 Log.d("WeatherTypes", "Selected types: ${alarmRequest.weatherTypesString}")
-                
-                // Check if all weather types are selected (order-independent)
-                val selectedWeatherSet =
-                    SmartControlCombinationService.parseWeatherTypeSet(alarmRequest.weatherTypesString)
-                val allTypesSelected =
-                    selectedWeatherSet == setOf("sunny", "cloudy", "rainy", "windy", "stormy")
-                val weatherMatches = currentWeather in selectedWeatherSet
-                Log.d("WeatherMatch", "Weather matches selected types: $weatherMatches")
-                Log.d("WeatherMatch", "All weather types selected: $allTypesSelected")
-                
-                // Add condition type name for better debugging
-                val conditionTypeName = when (alarmRequest.weatherConditionType) {
-                    0 -> "OFF"
-                    1 -> "RING_WHEN_MATCH"
-                    2 -> "CANCEL_WHEN_MATCH"
-                    3 -> "RING_WHEN_DIFFERENT"
-                    4 -> "CANCEL_WHEN_DIFFERENT"
-                    else -> "UNKNOWN"
-                }
-                
-                Log.d("WeatherCondition", "=== WEATHER CONDITION TEST ===")
-                Log.d("WeatherCondition", "Condition Type: $conditionTypeName (index: ${alarmRequest.weatherConditionType})")
-                Log.d("WeatherCondition", "Current Weather: $currentWeather")
-                Log.d("WeatherCondition", "Selected Weather Types: ${alarmRequest.weatherTypesString}")
-                Log.d("WeatherCondition", "Weather Matches Selection: $weatherMatches")
-                
-                var shouldRingThisAlarm = true
 
-                // Enhanced weather condition logic
-                when (alarmRequest.weatherConditionType) {
-                    0 -> { // off - no weather condition
-                        shouldRingThisAlarm = true
-                        Log.d("WeatherCondition", "OFF: Alarm will ring regardless of weather")
-                    }
-                    1 -> { // ringWhenMatch - ring when weather matches selected types
-                        shouldRingThisAlarm = weatherMatches
-                        Log.d("WeatherCondition", "RING_WHEN_MATCH: shouldRing = $shouldRingThisAlarm (${if (weatherMatches) "weather matches" else "weather doesn't match"})")
-                    }
-                    2 -> { // cancelWhenMatch - cancel when weather matches selected types
-                        if (allTypesSelected) {
-                            // Special case: if all weather types are selected, always ring (user wants no weather restrictions)
-                            shouldRingThisAlarm = true
-                            Log.d("WeatherCondition", "CANCEL_WHEN_MATCH: All weather types selected - treating as no weather restrictions, shouldRing = true")
-                        } else {
-                            shouldRingThisAlarm = !weatherMatches
-                            Log.d("WeatherCondition", "CANCEL_WHEN_MATCH: shouldRing = $shouldRingThisAlarm (${if (!weatherMatches) "weather doesn't match, so ring" else "weather matches, so cancel"})")
-                        }
-                    }
-                    3 -> { // ringWhenDifferent - ring when weather is different from selected types
-                        if (allTypesSelected) {
-                            // Special case: if all weather types are selected, never ring (no weather is different from all types)
-                            shouldRingThisAlarm = false
-                            Log.d("WeatherCondition", "RING_WHEN_DIFFERENT: All weather types selected - no weather can be different, shouldRing = false")
-                        } else {
-                            shouldRingThisAlarm = !weatherMatches
-                            Log.d("WeatherCondition", "RING_WHEN_DIFFERENT: shouldRing = $shouldRingThisAlarm (${if (!weatherMatches) "weather is different, so ring" else "weather matches, so don't ring"})")
-                        }
-                    }
-                    4 -> { // cancelWhenDifferent - cancel when weather is different from selected types
-                        if (allTypesSelected) {
-                            // Special case: if all weather types are selected, always ring (no weather is different to cancel)
-                            shouldRingThisAlarm = true
-                            Log.d("WeatherCondition", "CANCEL_WHEN_DIFFERENT: All weather types selected - no weather is different to cancel, shouldRing = true")
-                        } else {
-                            shouldRingThisAlarm = weatherMatches
-                            Log.d("WeatherCondition", "CANCEL_WHEN_DIFFERENT: shouldRing = $shouldRingThisAlarm (${if (weatherMatches) "weather matches, so ring" else "weather is different, so cancel"})")
-                        }
-                    }
-                    else -> {
-                        shouldRingThisAlarm = true
-                        Log.d("WeatherCondition", "Unknown condition type ${alarmRequest.weatherConditionType} - defaulting to ring")
-                    }
-                }
-                
-                Log.d("WeatherCondition", "=== FINAL DECISION ===")
-                Log.d("WeatherCondition", "Should Ring Alarm: $shouldRingThisAlarm")
-                Log.d("WeatherCondition", "=== END TEST ===")
-                
-                val conditionMessage = "Weather condition ($conditionTypeName) evaluated: current weather is $currentWeather, selected types: ${alarmRequest.weatherTypesString}, matches: $weatherMatches"
-                
+                val eval = SmartControlCombinationService.evaluateWeatherMatch(
+                    weatherConditionType = alarmRequest.weatherConditionType,
+                    weatherTypesRaw = alarmRequest.weatherTypes,
+                    currentWeather = currentWeather
+                )
+                val shouldRingThisAlarm = eval.shouldRing
+                val conditionMessage = eval.reason
+                Log.d("WeatherCondition", "$conditionMessage (current=$currentWeather)")
+
                 if (shouldRingThisAlarm) {
                     ringAlarm(alarmRequest, startId, conditionMessage)
                 } else {
@@ -407,33 +322,7 @@ class WeatherFetcherService() : Service() {
     }
     
     private fun getWeatherConditions(input: String): String {
-        val weatherMap = mapOf(
-            0 to "sunny",
-            1 to "cloudy", 
-            2 to "rainy",
-            3 to "windy",
-            4 to "stormy"
-        )
-
-        return try {
-            // Handle empty arrays gracefully
-            if (input.isEmpty() || input == "[]") {
-                Log.d("WeatherFetcherService", "Empty weather types array - no specific weather types selected")
-                return ""
-            }
-            
-            val indices = input
-                .removeSurrounding("[", "]")
-                .split(",")
-                .filter { it.trim().isNotEmpty() } // Filter out empty strings
-                .map { it.trim().toInt() }
-
-            val conditions = indices.mapNotNull { weatherMap[it] }
-            conditions.joinToString(",")
-        } catch (e: Exception) {
-            Log.e("WeatherFetcherService", "Error parsing weather types: $input, ${e.message}")
-            ""
-        }
+        return SmartControlCombinationService.parseWeatherTypes(input)
     }
 
 

@@ -60,3 +60,35 @@ jobs:
           flutter test
           --plain-name "DST-gap restoration preserves picker time under host America/New_York TZ"
           test/alarm_scheduling_test.dart
+
+  test-android-unit:
+    name: Android Native Unit Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.22.2
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Configure Android local.properties
+        run: |
+          flutter_sdk="$(dirname "$(dirname "$(which flutter)")")"
+          sdk_dir="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$sdk_dir" "$flutter_sdk" > android/local.properties
+
+      - name: Run Android Kotlin unit tests
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest --console=plain

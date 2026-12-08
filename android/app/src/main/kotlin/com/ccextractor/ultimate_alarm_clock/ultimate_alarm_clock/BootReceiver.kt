@@ -73,6 +73,17 @@ class BootReceiver : BroadcastReceiver() {
             if (attempt < 0 || attempt >= maxAttempts) return null
             return BOOT_SHARED_ALARM_RETRY_DELAY_MS * (attempt + 1)
         }
+
+        internal fun retrySharedAlarmAfterBoot(context: Context, attempt: Int) {
+            val sharedPreferences =
+                context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            Log.d("BootReceiver", "Retrying shared alarm boot recovery (attempt $attempt)")
+            BootReceiver().rescheduleSharedAlarmAfterBoot(
+                context,
+                sharedPreferences,
+                retryAttempt = attempt
+            )
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -129,12 +140,6 @@ class BootReceiver : BroadcastReceiver() {
             
             // Reschedule timers
             rescheduleTimerAfterBoot(context)
-        } else if (intent.action == ACTION_RETRY_BOOT_SHARED_ALARM) {
-            val sharedPreferences =
-                context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-            val attempt = intent.getIntExtra(EXTRA_BOOT_RETRY_ATTEMPT, 1)
-            Log.d("BootReceiver", "Retrying shared alarm boot recovery (attempt $attempt)")
-            rescheduleSharedAlarmAfterBoot(context, sharedPreferences, retryAttempt = attempt)
         }
     }
     
@@ -317,7 +322,7 @@ class BootReceiver : BroadcastReceiver() {
 
     private fun scheduleSharedAlarmRetry(context: Context, nextAttempt: Int, delayMs: Long) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val retryIntent = Intent(context, BootReceiver::class.java).apply {
+        val retryIntent = Intent(context, BootSharedAlarmRetryReceiver::class.java).apply {
             action = ACTION_RETRY_BOOT_SHARED_ALARM
             putExtra(EXTRA_BOOT_RETRY_ATTEMPT, nextAttempt)
         }
@@ -355,7 +360,7 @@ class BootReceiver : BroadcastReceiver() {
 
     private fun cancelSharedAlarmRetry(context: Context) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val retryIntent = Intent(context, BootReceiver::class.java).apply {
+        val retryIntent = Intent(context, BootSharedAlarmRetryReceiver::class.java).apply {
             action = ACTION_RETRY_BOOT_SHARED_ALARM
         }
         val existing = PendingIntent.getBroadcast(
@@ -455,6 +460,15 @@ class BootReceiver : BroadcastReceiver() {
             String.format("%02d:%02d:%02d", hours, minutes, seconds)
         } else {
             String.format("%02d:%02d", minutes, seconds)
+        }
+    }
+}
+
+class BootSharedAlarmRetryReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == BootReceiver.ACTION_RETRY_BOOT_SHARED_ALARM) {
+            val attempt = intent.getIntExtra(BootReceiver.EXTRA_BOOT_RETRY_ATTEMPT, 1)
+            BootReceiver.retrySharedAlarmAfterBoot(context, attempt)
         }
     }
 }

@@ -221,11 +221,12 @@ class WeatherFetcherService() : Service() {
                 Log.d("Weather", "Current weather: $currentWeather")
                 Log.d("WeatherTypes", "Selected types: ${alarmRequest.weatherTypesString}")
                 
-                // Check if all weather types are selected (special case)
-                val allWeatherTypes = "sunny,cloudy,rainy,windy,stormy"
-                val allTypesSelected = alarmRequest.weatherTypesString == allWeatherTypes
-                
-                val weatherMatches = alarmRequest.weatherTypesString.contains(currentWeather)
+                // Check if all weather types are selected (order-independent)
+                val selectedWeatherSet =
+                    SmartControlCombinationService.parseWeatherTypeSet(alarmRequest.weatherTypesString)
+                val allTypesSelected =
+                    selectedWeatherSet == setOf("sunny", "cloudy", "rainy", "windy", "stormy")
+                val weatherMatches = currentWeather in selectedWeatherSet
                 Log.d("WeatherMatch", "Weather matches selected types: $weatherMatches")
                 Log.d("WeatherMatch", "All weather types selected: $allTypesSelected")
                 

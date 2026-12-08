@@ -504,15 +504,26 @@ class HomeController extends GetxController {
         
         
         final now = DateTime.now();
-        final todayDate = DateFormat('yyyy-MM-dd').format(now);
-        final alarmDateTime = DateTime.parse('$todayDate $alarmTime:00');
-        
-        if (alarmDateTime.isAfter(now)) {
+        final scheduledTriggerAtMs =
+            (result['scheduledTriggerAtMs'] as num?)?.toInt();
+        final bool isStillValid;
+        if (scheduledTriggerAtMs != null && scheduledTriggerAtMs > 0) {
+          isStillValid =
+              scheduledTriggerAtMs > now.millisecondsSinceEpoch;
+        } else {
+          final todayDate = DateFormat('yyyy-MM-dd').format(now);
+          final alarmDateTime = DateTime.parse('$todayDate $alarmTime:00');
+          isStillValid = alarmDateTime.isAfter(now);
+        }
+
+        if (isStillValid) {
           debugPrint('⏰ Persisted shared alarm is still valid, keeping it scheduled');
-          
         } else {
           debugPrint('🗑️ Persisted shared alarm is in the past, clearing it');
-          await alarmChannel.invokeMethod('clearSharedAlarmCache');
+          await clearSharedAlarmCache(
+            alarmId: alarmId,
+            scheduledTriggerAtMs: scheduledTriggerAtMs,
+          );
         }
       } else {
         debugPrint('❌ No persisted shared alarm found');
@@ -613,13 +624,13 @@ class HomeController extends GetxController {
                 }
               } else {
                 debugPrint('⏰ Updated shared alarm time is in the past, clearing cache');
-                clearSharedAlarmCache();
+                clearSharedAlarmCache(alarmId: updatedAlarm.firestoreId);
               }
             } else {
               debugPrint('❌ Updated alarm is disabled, dismissed, or not shared, clearing cache');
               if (!updatedAlarm.isEnabled ||
                   lastScheduledAlarmId == updatedAlarm.firestoreId) {
-                clearSharedAlarmCache();
+                clearSharedAlarmCache(alarmId: updatedAlarm.firestoreId);
               }
               if (isDismissedByCurrentUser) {
                 refreshTimer = true;
@@ -859,11 +870,19 @@ class HomeController extends GetxController {
   }
   
   
-  Future<void> clearSharedAlarmCache({String? alarmId}) async {
+  Future<void> clearSharedAlarmCache({
+    String? alarmId,
+    int? scheduledTriggerAtMs,
+  }) async {
     try {
+      final args = <String, dynamic>{
+        if (alarmId != null && alarmId.isNotEmpty) 'alarmID': alarmId,
+        if (scheduledTriggerAtMs != null && scheduledTriggerAtMs > 0)
+          'scheduledTriggerAtMs': scheduledTriggerAtMs,
+      };
       await alarmChannel.invokeMethod(
         'clearSharedAlarmCache',
-        alarmId != null && alarmId.isNotEmpty ? {'alarmID': alarmId} : null,
+        args.isNotEmpty ? args : null,
       );
       debugPrint('✅ Cleared native SharedPreferences shared alarm cache');
     } catch (e) {
@@ -952,6 +971,7 @@ class HomeController extends GetxController {
   Future<String?> ignoreAlarmOccurrence(
     AlarmModel targetAlarm, {
     bool isShared = false,
+    int? scheduledTriggerAtMs,
     Future<void> Function()? onRetrySettled,
   }) async {
     if (targetAlarm.minutesSinceMidnight < 0 || !targetAlarm.isEnabled) {
@@ -989,7 +1009,10 @@ class HomeController extends GetxController {
     );
     if (outcome.persisted) {
       markIgnoredSharedAlarm(targetAlarm, pendingRetry: false);
-      await clearSharedAlarmCache(alarmId: targetAlarm.firestoreId);
+      await clearSharedAlarmCache(
+        alarmId: targetAlarm.firestoreId,
+        scheduledTriggerAtMs: scheduledTriggerAtMs,
+      );
       return null;
     }
     if (outcome.conflicted) {
@@ -1006,6 +1029,7 @@ class HomeController extends GetxController {
       targetAlarm,
       repairFirestoreOnly: outcome.sqliteCommitted,
       repairSqliteOnly: outcome.firestoreCommitted,
+      scheduledTriggerAtMs: scheduledTriggerAtMs,
       onSettled: onRetrySettled,
     );
     return targetId.isNotEmpty ? targetId : null;
@@ -1017,6 +1041,7 @@ class HomeController extends GetxController {
     required bool repairFirestoreOnly,
     required bool repairSqliteOnly,
     int remainingAttempts = 2,
+    int? scheduledTriggerAtMs,
     Future<void> Function()? onSettled,
   }) {
     if (remainingAttempts <= 0) {
@@ -1038,7 +1063,10 @@ class HomeController extends GetxController {
         );
       }
       if (retryOutcome.persisted) {
-        await clearSharedAlarmCache(alarmId: targetAlarm.firestoreId);
+        await clearSharedAlarmCache(
+          alarmId: targetAlarm.firestoreId,
+          scheduledTriggerAtMs: scheduledTriggerAtMs,
+        );
       }
       if (retryOutcome.persisted || retryOutcome.conflicted) {
         if (onSettled != null) {
@@ -1053,13 +1081,15 @@ class HomeController extends GetxController {
         repairFirestoreOnly: retryOutcome.sqliteCommitted,
         repairSqliteOnly: retryOutcome.firestoreCommitted,
         remainingAttempts: remainingAttempts - 1,
+        scheduledTriggerAtMs: scheduledTriggerAtMs,
         onSettled: onSettled,
       );
     });
   }
 
-  /// Repairs a half-committed shared ignore (Firestore dismissed, SQLite mirror
-  /// still enabled) before allowing a replayed background ignore event to acknowledge.
+  /// Repairs a half-committed shared ignore (Firestore dismissed or deleted,
+  /// SQLite mirror still enabled) before allowing a replayed background ignore
+  /// event to acknowledge.
   static Future<bool> reconcilePendingSharedDisableReplay({
     required String alarmId,
     required int? scheduledTriggerAtMs,
@@ -1067,6 +1097,7 @@ class HomeController extends GetxController {
     required Future<({AlarmModel alarm, bool isDismissedForUser})?> Function(
       String alarmId,
     ) findRemoteSharedAlarm,
+    Future<AlarmModel?> Function(String alarmId)? findEnabledSqliteAlarm,
     required Future<
             ({
               bool firestoreCommitted,
@@ -1083,27 +1114,58 @@ class HomeController extends GetxController {
       return true;
     }
     final remote = await findRemoteSharedAlarm(alarmId);
-    if (remote == null || !remote.isDismissedForUser) {
+    if (remote != null && !remote.isDismissedForUser) {
       return true;
     }
-    final remoteAlarm = remote.alarm;
-    if (scheduledTriggerAtMs == null ||
-        scheduledTriggerAtMs <= 0 ||
-        !Utils.isScheduledTriggerValid(
-          remoteAlarm,
-          scheduledTriggerAtMs: scheduledTriggerAtMs,
-          requireEnabled: false,
-        )) {
+    if (scheduledTriggerAtMs == null || scheduledTriggerAtMs <= 0) {
       return true;
     }
-    final retryOutcome = await retryRepairSqlite(remoteAlarm);
+
+    AlarmModel targetForRepair;
+    if (remote != null) {
+      final remoteAlarm = remote.alarm;
+      if (!Utils.isScheduledTriggerValid(
+        remoteAlarm,
+        scheduledTriggerAtMs: scheduledTriggerAtMs,
+        requireEnabled: false,
+      )) {
+        return true;
+      }
+      targetForRepair = remoteAlarm;
+    } else {
+      if (findEnabledSqliteAlarm == null) {
+        return true;
+      }
+      final sqliteAlarm = await findEnabledSqliteAlarm(alarmId);
+      if (sqliteAlarm == null || !sqliteAlarm.isSharedAlarmEnabled) {
+        return true;
+      }
+      if (!Utils.isScheduledTriggerValid(
+        sqliteAlarm,
+        scheduledTriggerAtMs: scheduledTriggerAtMs,
+        requireEnabled: false,
+      )) {
+        return true;
+      }
+      if (sqliteAlarm.firestoreId != null &&
+          sqliteAlarm.firestoreId!.isNotEmpty &&
+          sqliteAlarm.firestoreId != alarmId) {
+        final altRemote = await findRemoteSharedAlarm(sqliteAlarm.firestoreId!);
+        if (altRemote != null && !altRemote.isDismissedForUser) {
+          return true;
+        }
+      }
+      targetForRepair = sqliteAlarm;
+    }
+
+    final retryOutcome = await retryRepairSqlite(targetForRepair);
     if (retryOutcome.persisted || retryOutcome.conflicted) {
       if (retryOutcome.persisted && onRepaired != null) {
-        await onRepaired(remoteAlarm);
+        await onRepaired(targetForRepair);
       }
       return true;
     }
-    scheduleSqliteRetry(remoteAlarm);
+    scheduleSqliteRetry(targetForRepair);
     return false;
   }
 
@@ -1235,6 +1297,7 @@ class HomeController extends GetxController {
               hasEnabledSqliteRow: FirestoreDb.hasEnabledSharedSqliteAlarm,
               findRemoteSharedAlarm: (id) =>
                   FirestoreDb.findSharedAlarmById(currentUser, id),
+              findEnabledSqliteAlarm: FirestoreDb.findEnabledSharedSqliteAlarm,
               retryRepairSqlite: (expectedSnapshot) =>
                   FirestoreDb.retryIgnoreSharedAlarmForUser(
                 currentUser,
@@ -1247,6 +1310,7 @@ class HomeController extends GetxController {
                 expectedSnapshot,
                 repairFirestoreOnly: false,
                 repairSqliteOnly: true,
+                scheduledTriggerAtMs: scheduledTriggerAtMs,
                 onSettled: () => _acknowledgePendingIgnoredAlarm(
                   alarmId,
                   isSharedAlarm,
@@ -1255,6 +1319,7 @@ class HomeController extends GetxController {
               ),
               onRepaired: (expectedSnapshot) => clearSharedAlarmCache(
                 alarmId: expectedSnapshot.firestoreId ?? alarmId,
+                scheduledTriggerAtMs: scheduledTriggerAtMs,
               ),
             );
             if (!shouldAcknowledge) {
@@ -1280,6 +1345,7 @@ class HomeController extends GetxController {
       final excludedId = await ignoreAlarmOccurrence(
         target,
         isShared: isSharedAlarm,
+        scheduledTriggerAtMs: scheduledTriggerAtMs,
         onRetrySettled: () => _acknowledgePendingIgnoredAlarm(
           alarmId,
           isSharedAlarm,
@@ -1591,6 +1657,119 @@ class HomeController extends GetxController {
         trackedOccurrence == nextOccurrence;
   }
 
+  int _lastNativeRefreshRequestMs = 0;
+
+  static ({
+    bool needsResync,
+    bool hasNewerNativeSchedule,
+    bool missingNativeTimer,
+  }) parseNativeSharedResync(dynamic raw) {
+    if (raw is Map) {
+      return (
+        needsResync: raw['needsResync'] == true,
+        hasNewerNativeSchedule: raw['hasNewerNativeSchedule'] == true,
+        missingNativeTimer: raw['missingNativeTimer'] == true,
+      );
+    }
+    if (raw is bool) {
+      return (
+        needsResync: raw,
+        hasNewerNativeSchedule: false,
+        missingNativeTimer: false,
+      );
+    }
+    return (
+      needsResync: false,
+      hasNewerNativeSchedule: false,
+      missingNativeTimer: false,
+    );
+  }
+
+  static ({
+    bool isArmed,
+    bool isStaleDiscarded,
+    bool isBlockedNewerNative,
+    bool isFailed,
+  }) parseScheduleAlarmOutcome(dynamic raw) {
+    if (raw is Map) {
+      final status = raw['status']?.toString() ?? '';
+      if (status == 'stale_discarded') {
+        return (
+          isArmed: false,
+          isStaleDiscarded: true,
+          isBlockedNewerNative: false,
+          isFailed: false,
+        );
+      }
+      if (status == 'blocked_newer_native') {
+        return (
+          isArmed: false,
+          isStaleDiscarded: false,
+          isBlockedNewerNative: true,
+          isFailed: false,
+        );
+      }
+      if (status == 'failed' || raw['scheduled'] == false) {
+        return (
+          isArmed: false,
+          isStaleDiscarded: false,
+          isBlockedNewerNative: false,
+          isFailed: true,
+        );
+      }
+      return (
+        isArmed: raw['scheduled'] == true ||
+            status == 'scheduled' ||
+            status == 'already_scheduled',
+        isStaleDiscarded: false,
+        isBlockedNewerNative: false,
+        isFailed: false,
+      );
+    }
+    if (raw is String) {
+      final lower = raw.toLowerCase();
+      if (lower.contains('stale') || lower == 'stale_discarded') {
+        return (
+          isArmed: false,
+          isStaleDiscarded: true,
+          isBlockedNewerNative: false,
+          isFailed: false,
+        );
+      }
+      if (lower.contains('blocked_newer_native')) {
+        return (
+          isArmed: false,
+          isStaleDiscarded: false,
+          isBlockedNewerNative: true,
+          isFailed: false,
+        );
+      }
+      if (lower.contains('failed')) {
+        return (
+          isArmed: false,
+          isStaleDiscarded: false,
+          isBlockedNewerNative: false,
+          isFailed: true,
+        );
+      }
+    }
+    return (
+      isArmed: true,
+      isStaleDiscarded: false,
+      isBlockedNewerNative: false,
+      isFailed: false,
+    );
+  }
+
+  void _triggerDebouncedNativeSharedRefresh() {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (nowMs - _lastNativeRefreshRequestMs < 5000) {
+      return;
+    }
+    _lastNativeRefreshRequestMs = nowMs;
+    unawaited(forceRefreshSharedAlarms());
+  }
+
   Future<void> scheduleAlarmIfNeeded(AlarmModel alarm, bool isShared) async {
     if (!alarm.isEnabled) {
       debugPrint('Alarm is disabled, not scheduling: ${alarm.alarmTime}');
@@ -1634,14 +1813,22 @@ class HomeController extends GetxController {
     bool nativeResyncPending = false;
     if (isShared) {
       try {
-        nativeResyncPending = await alarmChannel.invokeMethod<bool>(
-              'hasPendingNativeSharedResync',
-              {
-                'alarmID': alarmId,
-                'scheduledTriggerAtMs': nextOccurrence.millisecondsSinceEpoch,
-              },
-            ) ??
-            false;
+        final rawResync = await alarmChannel.invokeMethod<dynamic>(
+          'hasPendingNativeSharedResync',
+          {
+            'alarmID': alarmId,
+            'scheduledTriggerAtMs': nextOccurrence.millisecondsSinceEpoch,
+          },
+        );
+        final resyncState = parseNativeSharedResync(rawResync);
+        if (resyncState.hasNewerNativeSchedule) {
+          debugPrint(
+            'Newer native FCM shared schedule active; refusing to overwrite with stale candidate $alarmId ($nextOccurrence)',
+          );
+          _triggerDebouncedNativeSharedRefresh();
+          return;
+        }
+        nativeResyncPending = resyncState.needsResync;
       } catch (_) {
         nativeResyncPending = false;
       }
@@ -1689,7 +1876,7 @@ class HomeController extends GetxController {
       debugPrint('Scheduling ${isShared ? "shared" : "local"} alarm: ${alarm.alarmTime}, id: $alarmId');
       
       // Schedule the alarm via native code
-      await alarmChannel.invokeMethod(
+      final rawOutcome = await alarmChannel.invokeMethod<dynamic>(
         'scheduleAlarm',
         buildNativeScheduleArguments(
           alarm,
@@ -1698,6 +1885,16 @@ class HomeController extends GetxController {
           scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
         ),
       );
+      final outcome = parseScheduleAlarmOutcome(rawOutcome);
+      if (!outcome.isArmed) {
+        debugPrint(
+          'Native scheduleAlarm did not arm ${isShared ? "shared" : "local"} alarm $alarmId ($rawOutcome); skipping tracking update',
+        );
+        if (isShared && outcome.isBlockedNewerNative) {
+          _triggerDebouncedNativeSharedRefresh();
+        }
+        return;
+      }
       
       // Track each alarm type separately - never override the other type
       if (isShared) {

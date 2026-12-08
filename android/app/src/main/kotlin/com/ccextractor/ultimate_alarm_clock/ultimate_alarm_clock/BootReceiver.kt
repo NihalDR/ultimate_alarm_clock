@@ -14,9 +14,11 @@ import android.os.CountDownTimer
 import androidx.core.app.NotificationCompat
 import com.ccextractor.ultimate_alarm_clock.getLatestTimer
 import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.SharedBootSchedule
 import com.ccextractor.ultimate_alarm_clock.LogDatabaseHelper
 import android.util.Log
 import java.util.Calendar
+import java.util.Date
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -30,6 +32,39 @@ class BootReceiver : BroadcastReceiver() {
         const val MAX_BOOT_SHARED_ALARM_RETRIES = 3
         const val BOOT_SHARED_ALARM_RETRY_DELAY_MS = 15_000L
         private const val REQUEST_CODE_BOOT_SHARED_RETRY = 74829
+
+        internal data class SharedBootSnapshot(
+            val hasActive: Boolean,
+            val alarmTime: String?,
+            val alarmId: String?,
+            val triggerAtMs: Long,
+            val fcmRescheduled: Boolean,
+            val syncState: String
+        )
+
+        internal fun isSnapshotUnchanged(
+            initial: SharedBootSnapshot,
+            current: SharedBootSnapshot
+        ): Boolean {
+            return current.hasActive &&
+                current.alarmId == initial.alarmId &&
+                current.alarmTime == initial.alarmTime &&
+                current.triggerAtMs == initial.triggerAtMs &&
+                current.fcmRescheduled == initial.fcmRescheduled &&
+                current.syncState == initial.syncState
+        }
+
+        internal fun resolveBootArmPlan(
+            schedule: SharedBootSchedule,
+            nowMillis: Long
+        ): Pair<Long, Long> {
+            return if (schedule.scheduledTriggerAtMs > nowMillis) {
+                (schedule.scheduledTriggerAtMs - nowMillis).coerceAtLeast(1L) to
+                    schedule.scheduledTriggerAtMs
+            } else {
+                1000L to (nowMillis + 1000L)
+            }
+        }
 
         internal fun computeBootRetryDelayMs(
             attempt: Int,
@@ -55,7 +90,7 @@ class BootReceiver : BroadcastReceiver() {
                 val isSharedAlarm = nextLocalAlarm["isSharedAlarm"] as? Boolean ?: false
                 
                 if (!isSharedAlarm) {
-                    AlarmUtils.scheduleAlarm(
+                    val armed = AlarmUtils.scheduleAlarm(
                         context,
                         nextLocalAlarm["interval"] as Long,
                         nextLocalAlarm["isActivity"] as Int,
@@ -68,13 +103,17 @@ class BootReceiver : BroadcastReceiver() {
                         false,
                         nextLocalAlarm["alarmID"] as? String ?: ""
                     )
-                    Log.d("BootReceiver", "✅ Rescheduled local alarm after boot")
-                    logdbHelper.insertLog(
-                        "Rescheduled local alarm after device boot",
-                        status = LogDatabaseHelper.Status.SUCCESS,
-                        type = LogDatabaseHelper.LogType.NORMAL,
-                        hasRung = 0
-                    )
+                    if (armed) {
+                        Log.d("BootReceiver", "✅ Rescheduled local alarm after boot")
+                        logdbHelper.insertLog(
+                            "Rescheduled local alarm after device boot",
+                            status = LogDatabaseHelper.Status.SUCCESS,
+                            type = LogDatabaseHelper.LogType.NORMAL,
+                            hasRung = 0
+                        )
+                    } else {
+                        Log.e("BootReceiver", "❌ Failed to reschedule local alarm after boot")
+                    }
                 }
             } else {
                 logdbHelper.insertLog(
@@ -108,27 +147,37 @@ class BootReceiver : BroadcastReceiver() {
         return ringTime
     }
     
+    private fun readSharedBootSnapshot(
+        sharedPreferences: android.content.SharedPreferences
+    ): SharedBootSnapshot {
+        return SharedBootSnapshot(
+            hasActive = sharedPreferences.getBoolean("flutter.has_active_shared_alarm", false),
+            alarmTime = sharedPreferences.getString("flutter.shared_alarm_time", null),
+            alarmId = sharedPreferences.getString("flutter.shared_alarm_id", null),
+            triggerAtMs = sharedPreferences.getLong(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS, -1L),
+            fcmRescheduled = sharedPreferences.getBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, false),
+            syncState = sharedPreferences.getString(AlarmUtils.PREF_SHARED_ALARM_NATIVE_SYNC_STATE, "") ?: ""
+        )
+    }
+
     private fun rescheduleSharedAlarmAfterBoot(
         context: Context,
         sharedPreferences: android.content.SharedPreferences,
         retryAttempt: Int = 0
     ) {
         try {
-            val (hasActiveSharedAlarm, sharedAlarmTime, sharedAlarmId) =
-                synchronized(AlarmUtils.sharedCacheLock) {
-                    Triple(
-                        sharedPreferences.getBoolean("flutter.has_active_shared_alarm", false),
-                        sharedPreferences.getString("flutter.shared_alarm_time", null),
-                        sharedPreferences.getString("flutter.shared_alarm_id", null)
-                    )
-                }
+            val snapshot = synchronized(AlarmUtils.sharedCacheLock) {
+                readSharedBootSnapshot(sharedPreferences)
+            }
 
-            if (!hasActiveSharedAlarm) {
+            if (!snapshot.hasActive) {
                 cancelSharedAlarmRetry(context)
                 Log.d("BootReceiver", "❌ No active shared alarm found in preferences")
                 return
             }
 
+            val sharedAlarmTime = snapshot.alarmTime
+            val sharedAlarmId = snapshot.alarmId
             if (sharedAlarmTime == null || sharedAlarmId == null) {
                 cancelSharedAlarmRetry(context)
                 Log.d("BootReceiver", "❌ Missing shared alarm data: time=$sharedAlarmTime, id=$sharedAlarmId")
@@ -141,7 +190,8 @@ class BootReceiver : BroadcastReceiver() {
                 context = context,
                 sharedPreferences = sharedPreferences,
                 sharedAlarmId = sharedAlarmId,
-                fallbackAlarmTime = sharedAlarmTime
+                fallbackAlarmTime = sharedAlarmTime,
+                persistTriggerUpdate = false
             )
             val intervalToAlarm = schedule.intervalToAlarm
 
@@ -165,18 +215,20 @@ class BootReceiver : BroadcastReceiver() {
 
             cancelSharedAlarmRetry(context)
 
-            if (schedule.shouldClearCache || intervalToAlarm <= 0L) {
-                Log.d("BootReceiver", "⏰ Shared alarm has no valid future/grace occurrence, clearing cache")
-                clearSharedAlarmData(context, sharedAlarmId)
-                return
-            }
-
             var armedConfig: SharedBootConfig? = null
             synchronized(AlarmUtils.sharedCacheLock) {
-                val currentId = sharedPreferences.getString("flutter.shared_alarm_id", null)
-                val stillActive =
-                    sharedPreferences.getBoolean("flutter.has_active_shared_alarm", false)
-                if (!stillActive || currentId != sharedAlarmId) {
+                val current = readSharedBootSnapshot(sharedPreferences)
+                if (!isSnapshotUnchanged(snapshot, current)) {
+                    Log.d("BootReceiver", "Aborting stale boot shared-alarm write; cache changed concurrently")
+                    return
+                }
+                if (schedule.shouldClearCache || intervalToAlarm <= 0L) {
+                    Log.d("BootReceiver", "⏰ Shared alarm has no valid future/grace occurrence, clearing cache")
+                    clearSharedAlarmData(
+                        context,
+                        expectedAlarmId = sharedAlarmId,
+                        expectedTriggerAtMs = snapshot.triggerAtMs
+                    )
                     return
                 }
                 val config = SharedBootConfig(
@@ -190,9 +242,11 @@ class BootReceiver : BroadcastReceiver() {
                         ?: "[]",
                     sharedPreferences.getInt("flutter.shared_alarm_weather_condition", 2)
                 )
-                AlarmUtils.scheduleAlarm(
+                val armNowMillis = System.currentTimeMillis()
+                val (armInterval, fireAtMillisOverride) = resolveBootArmPlan(schedule, armNowMillis)
+                val armed = AlarmUtils.scheduleAlarm(
                     context,
-                    intervalToAlarm,
+                    armInterval,
                     config.isActivityEnabled,
                     config.isLocationEnabled,
                     config.location,
@@ -202,8 +256,21 @@ class BootReceiver : BroadcastReceiver() {
                     config.weatherConditionType,
                     true,
                     sharedAlarmId,
-                    scheduledTriggerAtMsOverride = schedule.scheduledTriggerAtMs
+                    scheduledTriggerAtMsOverride = schedule.scheduledTriggerAtMs,
+                    fireAtMillisOverride = fireAtMillisOverride
                 )
+                if (!armed) {
+                    Log.e("BootReceiver", "❌ Failed to arm shared alarm $sharedAlarmId after boot")
+                    return
+                }
+                if (schedule.shouldPersistTriggerAtMs && schedule.scheduledTriggerAtMs > 0L) {
+                    val formattedTime = SimpleDateFormat("HH:mm", Locale.getDefault())
+                        .format(Date(schedule.scheduledTriggerAtMs))
+                    sharedPreferences.edit()
+                        .putLong(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS, schedule.scheduledTriggerAtMs)
+                        .putString("flutter.shared_alarm_time", formattedTime)
+                        .apply()
+                }
                 armedConfig = config
             }
             val config = armedConfig ?: return
@@ -303,8 +370,12 @@ class BootReceiver : BroadcastReceiver() {
         }
     }
     
-    private fun clearSharedAlarmData(context: Context, expectedAlarmId: String? = null) {
-        AlarmUtils.clearSharedAlarmCacheKeys(context, expectedAlarmId)
+    private fun clearSharedAlarmData(
+        context: Context,
+        expectedAlarmId: String? = null,
+        expectedTriggerAtMs: Long? = null
+    ) {
+        AlarmUtils.clearSharedAlarmCacheKeys(context, expectedAlarmId, expectedTriggerAtMs)
         Log.d("BootReceiver", "🧹 Cleared shared alarm data")
     }
 

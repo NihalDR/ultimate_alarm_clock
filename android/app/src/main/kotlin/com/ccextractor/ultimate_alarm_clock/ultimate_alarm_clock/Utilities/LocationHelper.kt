@@ -2,76 +2,113 @@ package com.ccextractor.ultimate_alarm_clock
 
 import android.content.Context
 import android.location.Location
-import android.location.LocationListener
 import android.location.LocationManager
-import android.os.Bundle
+import android.os.SystemClock
 
 class LocationHelper(private val context: Context) {
+
+    data class LocationFix(
+        val latitude: Double,
+        val longitude: Double,
+        val timeMs: Long,
+        val elapsedRealtimeNanos: Long = 0L,
+        val accuracyMeters: Float = Float.MAX_VALUE
+    )
+
+    companion object {
+        const val MAX_LOCATION_AGE_MS = 10L * 60_000L
+
+        internal fun isFixFresh(
+            fix: LocationFix,
+            nowMillis: Long = System.currentTimeMillis(),
+            nowElapsedNanos: Long = 0L,
+            maxAgeMs: Long = MAX_LOCATION_AGE_MS
+        ): Boolean {
+            if (!fix.latitude.isFinite() || !fix.longitude.isFinite()) {
+                return false
+            }
+            if (fix.elapsedRealtimeNanos > 0L && nowElapsedNanos > 0L) {
+                val ageNanos = nowElapsedNanos - fix.elapsedRealtimeNanos
+                return ageNanos >= 0L && ageNanos <= maxAgeMs * 1_000_000L
+            }
+            if (fix.timeMs > 0L) {
+                val ageMs = nowMillis - fix.timeMs
+                return ageMs in 0L..maxAgeMs
+            }
+            return false
+        }
+    }
 
     private val locationManager: LocationManager by lazy {
         context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
     }
 
-    fun getCurrentLocation(): String {
+    fun getCurrentLocationFix(maxAgeMs: Long = MAX_LOCATION_AGE_MS): LocationFix? {
         try {
-            // Try multiple location providers in order of preference
-            val providers = listOf(
+            val nowMillis = System.currentTimeMillis()
+            val nowElapsedNanos = SystemClock.elapsedRealtimeNanos()
+            val candidateProviders = linkedSetOf(
                 LocationManager.GPS_PROVIDER,
                 LocationManager.NETWORK_PROVIDER,
                 LocationManager.PASSIVE_PROVIDER
             )
-            
-            for (provider in providers) {
-                if (locationManager.isProviderEnabled(provider)) {
-                    val lastKnownLocation = locationManager.getLastKnownLocation(provider)
-                    if (lastKnownLocation != null) {
-                        val latitude = lastKnownLocation.latitude
-                        val longitude = lastKnownLocation.longitude
-                        android.util.Log.d("LocationHelper", "Got location from $provider: $latitude,$longitude")
-                        return "$latitude,$longitude"
-                    } else {
-                        android.util.Log.d("LocationHelper", "No last known location from $provider")
-                    }
-                } else {
-                    android.util.Log.d("LocationHelper", "Provider $provider is not enabled")
-                }
+            try {
+                candidateProviders.addAll(locationManager.getProviders(true))
+            } catch (_: Exception) {
             }
-            
-            // If no last known location is available, try to get the best available location from all providers
-            val allProviders = locationManager.getProviders(true)
-            android.util.Log.d("LocationHelper", "Available providers: $allProviders")
-            
-            var bestLocation: Location? = null
-            for (provider in allProviders) {
+
+            var bestFreshFix: LocationFix? = null
+            for (provider in candidateProviders) {
                 try {
-                    val location = locationManager.getLastKnownLocation(provider)
-                    if (location != null) {
-                        if (bestLocation == null || location.accuracy < bestLocation.accuracy) {
-                            bestLocation = location
-                            android.util.Log.d("LocationHelper", "Found better location from $provider: accuracy=${location.accuracy}")
-                        }
+                    if (!locationManager.isProviderEnabled(provider)) {
+                        android.util.Log.d("LocationHelper", "Provider $provider is not enabled")
+                        continue
+                    }
+                    val location = locationManager.getLastKnownLocation(provider) ?: continue
+                    val fix = LocationFix(
+                        latitude = location.latitude,
+                        longitude = location.longitude,
+                        timeMs = location.time,
+                        elapsedRealtimeNanos = location.elapsedRealtimeNanos,
+                        accuracyMeters = location.accuracy
+                    )
+                    if (!isFixFresh(fix, nowMillis, nowElapsedNanos, maxAgeMs)) {
+                        android.util.Log.w(
+                            "LocationHelper",
+                            "Ignoring stale location from $provider (time=${fix.timeMs}, elapsedNanos=${fix.elapsedRealtimeNanos})"
+                        )
+                        continue
+                    }
+                    if (bestFreshFix == null ||
+                        fix.timeMs > bestFreshFix.timeMs ||
+                        (fix.timeMs == bestFreshFix.timeMs && fix.accuracyMeters < bestFreshFix.accuracyMeters)
+                    ) {
+                        bestFreshFix = fix
                     }
                 } catch (e: SecurityException) {
                     android.util.Log.w("LocationHelper", "No permission for provider $provider")
                 }
             }
-            
-            if (bestLocation != null) {
-                val latitude = bestLocation.latitude
-                val longitude = bestLocation.longitude
-                android.util.Log.d("LocationHelper", "Using best available location: $latitude,$longitude (accuracy=${bestLocation.accuracy}m)")
-                return "$latitude,$longitude"
+
+            if (bestFreshFix != null) {
+                android.util.Log.d(
+                    "LocationHelper",
+                    "Using fresh location: ${bestFreshFix.latitude},${bestFreshFix.longitude} (accuracy=${bestFreshFix.accuracyMeters}m)"
+                )
+                return bestFreshFix
             }
-            
         } catch (e: SecurityException) {
             android.util.Log.e("LocationHelper", "Security exception getting location: ${e.message}")
-            e.printStackTrace()
         } catch (e: Exception) {
             android.util.Log.e("LocationHelper", "Error getting location: ${e.message}")
-            e.printStackTrace()
         }
-        
-        android.util.Log.w("LocationHelper", "No location available from any provider")
-        return "null" // Return null if location is unavailable
+
+        android.util.Log.w("LocationHelper", "No fresh location available from any provider")
+        return null
+    }
+
+    fun getCurrentLocation(maxAgeMs: Long = MAX_LOCATION_AGE_MS): String {
+        val fix = getCurrentLocationFix(maxAgeMs = maxAgeMs) ?: return "null"
+        return "${fix.latitude},${fix.longitude}"
     }
 }

@@ -5,11 +5,16 @@ on:
     branches:
       - main
       - next
+  pull_request:
+    branches:
+      - main
+      - next
   workflow_dispatch:
 
 jobs:
   build-android:
     name: Android
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
 
     steps:

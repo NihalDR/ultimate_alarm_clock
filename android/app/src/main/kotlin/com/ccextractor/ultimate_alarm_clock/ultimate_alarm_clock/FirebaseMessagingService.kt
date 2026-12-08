@@ -129,6 +129,10 @@ class FirebaseMessagingService : FirebaseMessagingService() {
                 val currentAlarmId = sharedPreferences.getString("flutter.shared_alarm_id", "")
                 val hasActiveSharedAlarm =
                     sharedPreferences.getBoolean("flutter.has_active_shared_alarm", false)
+                val cachedTriggerAtMs = sharedPreferences.getLong(
+                    AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS,
+                    -1L
+                )
 
                 Log.d(
                     "FCM",
@@ -140,79 +144,131 @@ class FirebaseMessagingService : FirebaseMessagingService() {
                     return@synchronized
                 }
 
-                Log.d("FCM", "🗑️ Canceling existing shared alarm")
-                cancelSharedAlarm()
-
                 val nowMillis = System.currentTimeMillis()
-                val fcmSchedule = AlarmUtils.resolveFcmRescheduleSchedule(
+                val fcmOutcome = AlarmUtils.resolveFcmRescheduleSchedule(
                     context = this,
                     sharedPreferences = sharedPreferences,
                     sharedAlarmId = alarmId,
                     newAlarmTime = newAlarmTime,
-                    nowMillis = nowMillis
+                    nowMillis = nowMillis,
+                    payloadAlarmDate = data["alarmDate"],
+                    payloadTriggerAtMs = data["scheduledTriggerAtMs"]?.toLongOrNull(),
+                    payloadMainAlarmTime = data["mainAlarmTime"]
                 )
-                if (fcmSchedule == null || fcmSchedule.triggerAtMillis <= nowMillis) {
-                    invalidAlarmTime = true
-                    Log.e("FCM", "❌ New alarm time is in the past or invalid: $newAlarmTime")
-                    clearSharedAlarmData(alarmId)
-                    return@synchronized
+                when (fcmOutcome) {
+                    is AlarmUtils.FcmRescheduleOutcome.RetryableLookupFailure,
+                    is AlarmUtils.FcmRescheduleOutcome.NeedsFullRefresh -> {
+                        sharedPreferences.edit()
+                            .putBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, true)
+                            .putString(
+                                AlarmUtils.PREF_SHARED_ALARM_NATIVE_SYNC_STATE,
+                                AlarmUtils.SYNC_STATE_NEEDS_FULL_REFRESH
+                            )
+                            .apply()
+                        Log.w(
+                            "FCM",
+                            "⏳ Deferring reschedule cleanup for $alarmId ($fcmOutcome); keeping active alarm and marking full refresh pending"
+                        )
+                        return@synchronized
+                    }
+                    is AlarmUtils.FcmRescheduleOutcome.ConfirmedNoOccurrence -> {
+                        invalidAlarmTime = true
+                        Log.e("FCM", "❌ Confirmed no future occurrence remains for $alarmId ($newAlarmTime)")
+                        cancelSharedAlarm()
+                        clearSharedAlarmData(alarmId, expectedTriggerAtMs = cachedTriggerAtMs)
+                        return@synchronized
+                    }
+                    is AlarmUtils.FcmRescheduleOutcome.Scheduled -> {
+                        if (fcmOutcome.triggerAtMillis <= nowMillis) {
+                            sharedPreferences.edit()
+                                .putBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, true)
+                                .putString(
+                                    AlarmUtils.PREF_SHARED_ALARM_NATIVE_SYNC_STATE,
+                                    AlarmUtils.SYNC_STATE_NEEDS_FULL_REFRESH
+                                )
+                                .apply()
+                            Log.w("FCM", "⏳ Computed trigger is not in the future; retaining active alarm for full refresh")
+                            return@synchronized
+                        }
+                        Log.d("FCM", "🗑️ Canceling existing shared alarm before arming updated occurrence")
+                        cancelSharedAlarm()
+
+                        val triggerAtMillis = fcmOutcome.triggerAtMillis
+                        val newIntervalToAlarm = (triggerAtMillis - nowMillis).coerceAtLeast(1L)
+
+                        val isActivityEnabled =
+                            sharedPreferences.getInt("flutter.shared_alarm_activity", 0) == 1
+                        val isLocationEnabled =
+                            sharedPreferences.getInt("flutter.shared_alarm_location", 0) == 1
+                        val location =
+                            sharedPreferences.getString("flutter.shared_alarm_location_data", "0.0,0.0")
+                                ?: "0.0,0.0"
+                        val locationConditionType =
+                            sharedPreferences.getInt("flutter.shared_alarm_location_condition", 2)
+                        val isWeatherEnabled =
+                            sharedPreferences.getInt("flutter.shared_alarm_weather", 0) == 1
+                        val weatherTypes =
+                            sharedPreferences.getString("flutter.shared_alarm_weather_types", "[]") ?: "[]"
+                        val weatherConditionType =
+                            sharedPreferences.getInt("flutter.shared_alarm_weather_condition", 2)
+
+                        Log.d(
+                            "FCM",
+                            "🔧 Rescheduling with config - activity: $isActivityEnabled, location: $isLocationEnabled, weather: $isWeatherEnabled"
+                        )
+
+                        val armed = AlarmUtils.scheduleAlarm(
+                            this,
+                            newIntervalToAlarm,
+                            if (isActivityEnabled) 1 else 0,
+                            if (isLocationEnabled) 1 else 0,
+                            location,
+                            locationConditionType,
+                            if (isWeatherEnabled) 1 else 0,
+                            weatherTypes,
+                            weatherConditionType,
+                            true, // isShared = true
+                            alarmId,
+                            scheduledTriggerAtMsOverride = triggerAtMillis,
+                            fireAtMillisOverride = triggerAtMillis
+                        )
+                        if (!armed) {
+                            sharedPreferences.edit()
+                                .putBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, true)
+                                .putString(
+                                    AlarmUtils.PREF_SHARED_ALARM_NATIVE_SYNC_STATE,
+                                    AlarmUtils.SYNC_STATE_NEEDS_FULL_REFRESH
+                                )
+                                .apply()
+                            Log.e("FCM", "❌ Failed to register rescheduled shared alarm $alarmId; keeping resync pending")
+                            return@synchronized
+                        }
+
+                        val editor = sharedPreferences.edit()
+                        editor.putString("flutter.shared_alarm_time", newAlarmTime)
+                        editor.putLong(
+                            AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS,
+                            triggerAtMillis
+                        )
+                        editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, true)
+                        editor.putString(
+                            AlarmUtils.PREF_SHARED_ALARM_NATIVE_SYNC_STATE,
+                            AlarmUtils.SYNC_STATE_FCM_ARMED
+                        )
+                        fcmOutcome.recoveredMainAlarmTime?.let { recoveredMain ->
+                            editor.putString(AlarmUtils.PREF_SHARED_ALARM_MAIN_TIME, recoveredMain)
+                        }
+                        if (fcmOutcome.scheduleTimeChanged &&
+                            sharedPreferences.getInt(AlarmUtils.PREF_SHARED_ALARM_OFFSET_MINUTES, 0) == 0
+                        ) {
+                            editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_IS_TZ_ENABLED, false)
+                            editor.remove(AlarmUtils.PREF_SHARED_ALARM_TARGET_TIME)
+                            editor.remove(AlarmUtils.PREF_SHARED_ALARM_TARGET_DATE)
+                        }
+                        editor.apply()
+                        rescheduled = true
+                    }
                 }
-                val triggerAtMillis = fcmSchedule.triggerAtMillis
-                val newIntervalToAlarm = (triggerAtMillis - nowMillis).coerceAtLeast(1L)
-
-                val isActivityEnabled =
-                    sharedPreferences.getInt("flutter.shared_alarm_activity", 0) == 1
-                val isLocationEnabled =
-                    sharedPreferences.getInt("flutter.shared_alarm_location", 0) == 1
-                val location =
-                    sharedPreferences.getString("flutter.shared_alarm_location_data", "0.0,0.0")
-                        ?: "0.0,0.0"
-                val locationConditionType =
-                    sharedPreferences.getInt("flutter.shared_alarm_location_condition", 2)
-                val isWeatherEnabled =
-                    sharedPreferences.getInt("flutter.shared_alarm_weather", 0) == 1
-                val weatherTypes =
-                    sharedPreferences.getString("flutter.shared_alarm_weather_types", "[]") ?: "[]"
-                val weatherConditionType =
-                    sharedPreferences.getInt("flutter.shared_alarm_weather_condition", 2)
-
-                Log.d(
-                    "FCM",
-                    "🔧 Rescheduling with config - activity: $isActivityEnabled, location: $isLocationEnabled, weather: $isWeatherEnabled"
-                )
-
-                AlarmUtils.scheduleAlarm(
-                    this,
-                    newIntervalToAlarm,
-                    if (isActivityEnabled) 1 else 0,
-                    if (isLocationEnabled) 1 else 0,
-                    location,
-                    locationConditionType,
-                    if (isWeatherEnabled) 1 else 0,
-                    weatherTypes,
-                    weatherConditionType,
-                    true, // isShared = true
-                    alarmId,
-                    scheduledTriggerAtMsOverride = triggerAtMillis,
-                    fireAtMillisOverride = triggerAtMillis
-                )
-
-                val editor = sharedPreferences.edit()
-                editor.putString("flutter.shared_alarm_time", newAlarmTime)
-                editor.putLong(
-                    AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS,
-                    triggerAtMillis
-                )
-                editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, true)
-                if (fcmSchedule.scheduleTimeChanged) {
-                    editor.putString(AlarmUtils.PREF_SHARED_ALARM_MAIN_TIME, newAlarmTime)
-                    editor.putInt(AlarmUtils.PREF_SHARED_ALARM_OFFSET_MINUTES, 0)
-                    editor.putBoolean(AlarmUtils.PREF_SHARED_ALARM_IS_TZ_ENABLED, false)
-                    editor.remove(AlarmUtils.PREF_SHARED_ALARM_TARGET_TIME)
-                    editor.remove(AlarmUtils.PREF_SHARED_ALARM_TARGET_DATE)
-                }
-                editor.apply()
-                rescheduled = true
             }
 
             if (invalidAlarmTime || !rescheduled) {
@@ -265,14 +321,18 @@ class FirebaseMessagingService : FirebaseMessagingService() {
             )
             
             alarmManager.cancel(pendingIntent)
+            pendingIntent.cancel()
             Log.d("FCM", "🗑️ Canceled existing shared alarm")
         } catch (e: Exception) {
             Log.e("FCM", "❌ Error canceling shared alarm: ${e.message}")
         }
     }
     
-    private fun clearSharedAlarmData(expectedAlarmId: String? = null) {
-        AlarmUtils.clearSharedAlarmCacheKeys(this, expectedAlarmId)
+    private fun clearSharedAlarmData(
+        expectedAlarmId: String? = null,
+        expectedTriggerAtMs: Long? = null
+    ) {
+        AlarmUtils.clearSharedAlarmCacheKeys(this, expectedAlarmId, expectedTriggerAtMs)
         Log.d("FCM", "🧹 Cleared shared alarm data")
     }
 

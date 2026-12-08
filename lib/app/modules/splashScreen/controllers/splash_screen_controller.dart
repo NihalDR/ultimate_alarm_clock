@@ -263,6 +263,7 @@ class SplashScreenController extends GetxController {
               excludedIgnoredAlarmId = await homeController.ignoreAlarmOccurrence(
                 currentlyRingingAlarm.value,
                 isShared: isSharedAlarm,
+                scheduledTriggerAtMs: scheduledTriggerAtMs,
               );
             }
 
@@ -280,6 +281,7 @@ class SplashScreenController extends GetxController {
               if (isSharedAlarm) {
                 await homeController.clearSharedAlarmCache(
                   alarmId: currentlyRingingAlarm.value.firestoreId,
+                  scheduledTriggerAtMs: scheduledTriggerAtMs,
                 );
               }
               await alarmChannel.invokeMethod('cancelAllAlarms');
@@ -287,6 +289,7 @@ class SplashScreenController extends GetxController {
               if (isSharedAlarm && !latestAlarm.isSharedAlarmEnabled) {
                 await homeController.clearSharedAlarmCache(
                   alarmId: currentlyRingingAlarm.value.firestoreId,
+                  scheduledTriggerAtMs: scheduledTriggerAtMs,
                 );
               }
               final nowDateTime = DateTime.now();
@@ -299,7 +302,7 @@ class SplashScreenController extends GetxController {
                   nextOccurrence.difference(nowDateTime).inMilliseconds;
 
               try {
-                await alarmChannel.invokeMethod(
+                final rawOutcome = await alarmChannel.invokeMethod<dynamic>(
                   'scheduleAlarm',
                   HomeController.buildNativeScheduleArguments(
                     latestAlarm,
@@ -308,9 +311,12 @@ class SplashScreenController extends GetxController {
                     scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
                   ),
                 );
-
-
-                print("Scheduled...");
+                final outcome = HomeController.parseScheduleAlarmOutcome(rawOutcome);
+                if (!outcome.isArmed) {
+                  debugPrint('Native scheduleAlarm did not arm from splash: $rawOutcome');
+                } else {
+                  print("Scheduled...");
+                }
               } on PlatformException catch (e) {
                 print("Failed to schedule alarm: ${e.message}");
               }

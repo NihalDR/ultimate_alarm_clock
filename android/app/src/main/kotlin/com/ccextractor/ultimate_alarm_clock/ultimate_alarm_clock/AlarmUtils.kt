@@ -39,13 +39,47 @@ object AlarmUtils {
     const val PREF_SHARED_ALARM_OFFSET_MINUTES = "flutter.shared_alarm_offset_minutes"
     const val PREF_SHARED_ALARM_OFFSET_BEFORE = "flutter.shared_alarm_offset_before"
     const val PREF_SHARED_ALARM_FCM_RESCHEDULED = "flutter.shared_alarm_fcm_rescheduled"
+    const val PREF_SHARED_ALARM_NATIVE_SYNC_STATE = "flutter.shared_alarm_native_sync_state"
     const val PREF_PENDING_IGNORED_ALARMS = "flutter.pending_ignored_alarms"
 
-    data class FcmRescheduleResult(
-        val triggerAtMillis: Long,
-        val usedFullScheduleMetadata: Boolean,
-        val scheduleTimeChanged: Boolean
-    )
+    const val SYNC_STATE_NONE = "none"
+    const val SYNC_STATE_CACHE_UPDATED = "cache_updated"
+    const val SYNC_STATE_FCM_ARMED = "fcm_armed"
+    const val SYNC_STATE_NEEDS_FULL_REFRESH = "needs_full_refresh"
+
+    sealed class FcmRescheduleOutcome {
+        data class Scheduled(
+            val triggerAtMillis: Long,
+            val usedFullScheduleMetadata: Boolean,
+            val scheduleTimeChanged: Boolean,
+            val recoveredMainAlarmTime: String? = null
+        ) : FcmRescheduleOutcome()
+
+        object ConfirmedNoOccurrence : FcmRescheduleOutcome()
+        object RetryableLookupFailure : FcmRescheduleOutcome()
+        object NeedsFullRefresh : FcmRescheduleOutcome()
+    }
+
+    enum class NativeSharedSyncStatus {
+        IN_SYNC,
+        MISSING_NATIVE_TIMER,
+        NEEDS_FULL_RESYNC,
+        NEWER_NATIVE_SCHEDULE
+    }
+
+    data class NativeSharedResyncEvaluation(
+        val status: NativeSharedSyncStatus,
+        val cachedAlarmId: String,
+        val cachedTriggerAtMs: Long
+    ) {
+        val needsResync: Boolean
+            get() = status == NativeSharedSyncStatus.MISSING_NATIVE_TIMER ||
+                status == NativeSharedSyncStatus.NEEDS_FULL_RESYNC
+        val shouldAllowFlutterArm: Boolean
+            get() = status != NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE
+        val hasNewerNativeSchedule: Boolean
+            get() = status == NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE
+    }
 
     private data class SharedScheduleMetadata(
         val triggerAtMs: Long,
@@ -281,8 +315,9 @@ object AlarmUtils {
             }
         }
 
+        val useMainBase = offsetMinutes > 0 && !mainAlarmTime.isNullOrBlank()
         val effectiveLocalTime =
-            if (offsetMinutes > 0 && !mainAlarmTime.isNullOrBlank()) mainAlarmTime else alarmTime
+            if (useMainBase) mainAlarmTime!! else alarmTime
         val (hour, minute) = parseHourMinute(effectiveLocalTime) ?: return null
         return computeZoneIntervalMillis(
             tz = localTimeZone,
@@ -292,7 +327,7 @@ object AlarmUtils {
             alarmDate = null,
             ringOn = 0,
             nowMillis = nowMillis,
-            offsetMinutes = offsetMinutes,
+            offsetMinutes = if (useMainBase) offsetMinutes else 0,
             isOffsetBefore = isOffsetBefore
         )
     }
@@ -643,17 +678,77 @@ object AlarmUtils {
         localTimeZone: TimeZone = TimeZone.getDefault(),
         mainAlarmTime: String? = null,
         offsetMinutes: Int = 0,
-        isOffsetBefore: Boolean = true
-    ): FcmRescheduleResult? {
-        val hourMinute = parseHourMinute(newAlarmTime) ?: return null
+        isOffsetBefore: Boolean = true,
+        isMetadataLookupError: Boolean = false,
+        payloadAlarmDate: String? = null,
+        payloadTriggerAtMs: Long? = null,
+        payloadMainAlarmTime: String? = null
+    ): FcmRescheduleOutcome {
+        if (isMetadataLookupError) {
+            return FcmRescheduleOutcome.RetryableLookupFailure
+        }
         val scheduleTimeChanged =
             !previousCachedTime.isNullOrBlank() && previousCachedTime.trim() != newAlarmTime.trim()
-        if (hasScheduleMetadata) {
-            val interval = if (!scheduleTimeChanged) {
-                computeNextOccurrenceIntervalMillis(
+        if (payloadTriggerAtMs != null && payloadTriggerAtMs > 0L) {
+            return if (payloadTriggerAtMs > nowMillis) {
+                FcmRescheduleOutcome.Scheduled(
+                    triggerAtMillis = payloadTriggerAtMs,
+                    usedFullScheduleMetadata = hasScheduleMetadata,
+                    scheduleTimeChanged = scheduleTimeChanged,
+                    recoveredMainAlarmTime = payloadMainAlarmTime
+                )
+            } else {
+                FcmRescheduleOutcome.ConfirmedNoOccurrence
+            }
+        }
+        val hourMinute = parseHourMinute(newAlarmTime)
+            ?: return FcmRescheduleOutcome.NeedsFullRefresh
+
+        if (!hasScheduleMetadata) {
+            val dailyInterval = computeZoneIntervalMillis(
+                tz = localTimeZone,
+                hour = hourMinute.first,
+                minute = hourMinute.second,
+                days = "0000000",
+                alarmDate = null,
+                ringOn = 0,
+                nowMillis = nowMillis
+            ) ?: return FcmRescheduleOutcome.NeedsFullRefresh
+            if (dailyInterval <= 0L) {
+                return FcmRescheduleOutcome.NeedsFullRefresh
+            }
+            return FcmRescheduleOutcome.Scheduled(
+                triggerAtMillis = nowMillis + dailyInterval,
+                usedFullScheduleMetadata = false,
+                scheduleTimeChanged = scheduleTimeChanged
+            )
+        }
+
+        val hasPayloadDate = !payloadAlarmDate.isNullOrBlank()
+        val effectiveDate = payloadAlarmDate?.takeIf { it.isNotBlank() } ?: alarmDate
+        val normalizedDays = if (days.length == 7) days else "0000000"
+        val hasRepeatDays = normalizedDays.contains('1')
+        val hasCachedDateOverride =
+            parseYearMonthDay(alarmDate) != null || parseYearMonthDay(targetAlarmDate) != null
+
+        fun noOccurrenceOutcome(): FcmRescheduleOutcome {
+            return if (!hasPayloadDate && (hasCachedDateOverride || ringOn == 1 || !hasRepeatDays)) {
+                FcmRescheduleOutcome.NeedsFullRefresh
+            } else {
+                FcmRescheduleOutcome.ConfirmedNoOccurrence
+            }
+        }
+
+        if (offsetMinutes > 0) {
+            val validPayloadMain = payloadMainAlarmTime?.takeIf { parseHourMinute(it) != null }
+            val validCachedMain =
+                if (!scheduleTimeChanged) mainAlarmTime?.takeIf { parseHourMinute(it) != null } else null
+            val explicitMainTime = validPayloadMain ?: validCachedMain
+            if (explicitMainTime != null) {
+                val interval = computeNextOccurrenceIntervalMillis(
                     alarmTime = newAlarmTime,
                     days = days,
-                    alarmDate = alarmDate,
+                    alarmDate = effectiveDate,
                     ringOn = ringOn,
                     isTimezoneEnabled = isTimezoneEnabled,
                     timezoneId = timezoneId,
@@ -661,54 +756,124 @@ object AlarmUtils {
                     targetAlarmDate = targetAlarmDate,
                     nowMillis = nowMillis,
                     localTimeZone = localTimeZone,
-                    mainAlarmTime = mainAlarmTime,
+                    mainAlarmTime = explicitMainTime,
                     offsetMinutes = offsetMinutes,
                     isOffsetBefore = isOffsetBefore
                 )
-            } else {
-                // Remote edit updated effective HH:mm; preserve repeat mask and date override
-                // while clearing stale base/target times until Flutter refreshes full doc.
-                computeNextOccurrenceIntervalMillis(
+                return if (interval != null && interval > 0L) {
+                    FcmRescheduleOutcome.Scheduled(
+                        triggerAtMillis = nowMillis + interval,
+                        usedFullScheduleMetadata = true,
+                        scheduleTimeChanged = scheduleTimeChanged,
+                        recoveredMainAlarmTime = validPayloadMain
+                    )
+                } else {
+                    noOccurrenceOutcome()
+                }
+            }
+
+            if (!scheduleTimeChanged &&
+                isTimezoneEnabled == 1 &&
+                parseHourMinute(targetAlarmTime) != null
+            ) {
+                val interval = computeNextOccurrenceIntervalMillis(
                     alarmTime = newAlarmTime,
                     days = days,
-                    alarmDate = alarmDate,
+                    alarmDate = effectiveDate,
                     ringOn = ringOn,
+                    isTimezoneEnabled = isTimezoneEnabled,
+                    timezoneId = timezoneId,
+                    targetAlarmTime = targetAlarmTime,
+                    targetAlarmDate = targetAlarmDate,
+                    nowMillis = nowMillis,
+                    localTimeZone = localTimeZone,
+                    mainAlarmTime = null,
+                    offsetMinutes = offsetMinutes,
+                    isOffsetBefore = isOffsetBefore
+                )
+                return if (interval != null && interval > 0L) {
+                    FcmRescheduleOutcome.Scheduled(
+                        triggerAtMillis = nowMillis + interval,
+                        usedFullScheduleMetadata = true,
+                        scheduleTimeChanged = false
+                    )
+                } else {
+                    noOccurrenceOutcome()
+                }
+            }
+
+            if (isTimezoneEnabled == 0 &&
+                offsetMinutes in 1 until 1440 &&
+                ringOn == 0 &&
+                hasRepeatDays &&
+                !hasCachedDateOverride
+            ) {
+                val shiftedMinutes = hourMinute.first * 60 + hourMinute.second
+                val signedOffset = if (isOffsetBefore) -offsetMinutes else offsetMinutes
+                val baseTotalMinutes = Math.floorMod(shiftedMinutes - signedOffset, 1440)
+                val recoveredBaseTime = String.format(
+                    Locale.US,
+                    "%02d:%02d",
+                    baseTotalMinutes / 60,
+                    baseTotalMinutes % 60
+                )
+                val interval = computeNextOccurrenceIntervalMillis(
+                    alarmTime = newAlarmTime,
+                    days = days,
+                    alarmDate = null,
+                    ringOn = 0,
                     isTimezoneEnabled = 0,
                     timezoneId = "",
                     targetAlarmTime = null,
                     targetAlarmDate = null,
                     nowMillis = nowMillis,
                     localTimeZone = localTimeZone,
-                    mainAlarmTime = null,
-                    offsetMinutes = 0,
-                    isOffsetBefore = true
+                    mainAlarmTime = recoveredBaseTime,
+                    offsetMinutes = offsetMinutes,
+                    isOffsetBefore = isOffsetBefore
                 )
+                if (interval != null && interval > 0L) {
+                    return FcmRescheduleOutcome.Scheduled(
+                        triggerAtMillis = nowMillis + interval,
+                        usedFullScheduleMetadata = true,
+                        scheduleTimeChanged = scheduleTimeChanged,
+                        recoveredMainAlarmTime = recoveredBaseTime
+                    )
+                }
             }
-            if (interval == null || interval <= 0L) {
-                return null
-            }
-            return FcmRescheduleResult(
-                triggerAtMillis = nowMillis + interval,
-                usedFullScheduleMetadata = true,
-                scheduleTimeChanged = scheduleTimeChanged
-            )
+            // Non-zero member offset with timezone conversion or unrecoverable day shift:
+            // mark resync pending without corrupting the weekday mask.
+            return FcmRescheduleOutcome.NeedsFullRefresh
         }
 
-        val dailyInterval = computeZoneIntervalMillis(
-            tz = localTimeZone,
-            hour = hourMinute.first,
-            minute = hourMinute.second,
-            days = "0000000",
-            alarmDate = null,
-            ringOn = 0,
-            nowMillis = nowMillis
-        ) ?: return null
-        if (dailyInterval <= 0L) return null
-        return FcmRescheduleResult(
-            triggerAtMillis = nowMillis + dailyInterval,
-            usedFullScheduleMetadata = false,
-            scheduleTimeChanged = scheduleTimeChanged
+        if (scheduleTimeChanged && isTimezoneEnabled == 1) {
+            return FcmRescheduleOutcome.NeedsFullRefresh
+        }
+
+        val interval = computeNextOccurrenceIntervalMillis(
+            alarmTime = newAlarmTime,
+            days = days,
+            alarmDate = effectiveDate,
+            ringOn = ringOn,
+            isTimezoneEnabled = if (scheduleTimeChanged) 0 else isTimezoneEnabled,
+            timezoneId = if (scheduleTimeChanged) "" else timezoneId,
+            targetAlarmTime = if (scheduleTimeChanged) null else targetAlarmTime,
+            targetAlarmDate = if (scheduleTimeChanged) null else targetAlarmDate,
+            nowMillis = nowMillis,
+            localTimeZone = localTimeZone,
+            mainAlarmTime = null,
+            offsetMinutes = 0,
+            isOffsetBefore = true
         )
+        if (interval != null && interval > 0L) {
+            return FcmRescheduleOutcome.Scheduled(
+                triggerAtMillis = nowMillis + interval,
+                usedFullScheduleMetadata = true,
+                scheduleTimeChanged = scheduleTimeChanged,
+                recoveredMainAlarmTime = if (scheduleTimeChanged) newAlarmTime else null
+            )
+        }
+        return noOccurrenceOutcome()
     }
 
     fun resolveFcmRescheduleSchedule(
@@ -716,8 +881,11 @@ object AlarmUtils {
         sharedPreferences: android.content.SharedPreferences,
         sharedAlarmId: String,
         newAlarmTime: String,
-        nowMillis: Long = System.currentTimeMillis()
-    ): FcmRescheduleResult? {
+        nowMillis: Long = System.currentTimeMillis(),
+        payloadAlarmDate: String? = null,
+        payloadTriggerAtMs: Long? = null,
+        payloadMainAlarmTime: String? = null
+    ): FcmRescheduleOutcome {
         val meta = loadSharedScheduleMetadata(context, sharedPreferences, sharedAlarmId)
         return computeFcmRescheduledTriggerAtMillis(
             newAlarmTime = newAlarmTime,
@@ -733,8 +901,108 @@ object AlarmUtils {
             nowMillis = nowMillis,
             mainAlarmTime = meta.mainAlarmTime,
             offsetMinutes = meta.offsetMinutes,
-            isOffsetBefore = meta.isOffsetBefore
+            isOffsetBefore = meta.isOffsetBefore,
+            isMetadataLookupError = meta.metadataLookupFailed,
+            payloadAlarmDate = payloadAlarmDate,
+            payloadTriggerAtMs = payloadTriggerAtMs,
+            payloadMainAlarmTime = payloadMainAlarmTime
         )
+    }
+
+    fun computeNativeSharedResyncStatus(
+        syncState: String,
+        fcmRescheduledFlag: Boolean,
+        hasActiveCache: Boolean,
+        cachedAlarmId: String,
+        cachedTriggerAtMs: Long,
+        expectedAlarmId: String?,
+        expectedTriggerAtMs: Long?,
+        hasNativeTimer: Boolean,
+        inMemoryAlarmId: String,
+        inMemoryAlarmType: String,
+        inMemoryTriggerAtMs: Long
+    ): NativeSharedSyncStatus {
+        if (!hasNativeTimer) {
+            return NativeSharedSyncStatus.MISSING_NATIVE_TIMER
+        }
+        val effectiveSyncState = when {
+            syncState.isNotEmpty() -> syncState
+            fcmRescheduledFlag -> SYNC_STATE_FCM_ARMED
+            else -> SYNC_STATE_NONE
+        }
+        if (hasActiveCache && effectiveSyncState == SYNC_STATE_FCM_ARMED) {
+            val matchesId = expectedAlarmId.isNullOrEmpty() || expectedAlarmId == cachedAlarmId
+            val matchesTrigger = expectedTriggerAtMs == null ||
+                expectedTriggerAtMs <= 0L ||
+                cachedTriggerAtMs <= 0L ||
+                expectedTriggerAtMs == cachedTriggerAtMs
+            if (cachedTriggerAtMs > 0L && (!matchesId || !matchesTrigger)) {
+                return NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE
+            }
+            return NativeSharedSyncStatus.NEEDS_FULL_RESYNC
+        }
+        if (effectiveSyncState == SYNC_STATE_NEEDS_FULL_REFRESH ||
+            effectiveSyncState == SYNC_STATE_CACHE_UPDATED ||
+            fcmRescheduledFlag
+        ) {
+            return NativeSharedSyncStatus.NEEDS_FULL_RESYNC
+        }
+        val inMemoryMatches = inMemoryAlarmType == "shared" &&
+            (expectedAlarmId.isNullOrEmpty() || expectedAlarmId == inMemoryAlarmId) &&
+            (expectedTriggerAtMs == null || expectedTriggerAtMs <= 0L || expectedTriggerAtMs == inMemoryTriggerAtMs)
+        if (!inMemoryMatches) {
+            return NativeSharedSyncStatus.MISSING_NATIVE_TIMER
+        }
+        if (hasActiveCache) {
+            val cacheMatchesId = expectedAlarmId.isNullOrEmpty() || expectedAlarmId == cachedAlarmId
+            val cacheMatchesTrigger = expectedTriggerAtMs == null ||
+                expectedTriggerAtMs <= 0L ||
+                cachedTriggerAtMs == expectedTriggerAtMs
+            if (!cacheMatchesId || !cacheMatchesTrigger) {
+                return NativeSharedSyncStatus.MISSING_NATIVE_TIMER
+            }
+        }
+        return NativeSharedSyncStatus.IN_SYNC
+    }
+
+    fun evaluateNativeSharedResync(
+        sharedPreferences: android.content.SharedPreferences,
+        expectedAlarmId: String?,
+        expectedTriggerAtMs: Long?,
+        hasNativeTimer: Boolean,
+        inMemoryAlarmId: String = "",
+        inMemoryAlarmType: String = "",
+        inMemoryTriggerAtMs: Long = 0L
+    ): NativeSharedResyncEvaluation {
+        synchronized(sharedCacheLock) {
+            val hasActiveCache =
+                sharedPreferences.getBoolean("flutter.has_active_shared_alarm", false)
+            val cachedId = sharedPreferences.getString("flutter.shared_alarm_id", "") ?: ""
+            val cachedTrigger =
+                sharedPreferences.getLong(PREF_SHARED_ALARM_TRIGGER_AT_MS, -1L)
+            val fcmRescheduled =
+                sharedPreferences.getBoolean(PREF_SHARED_ALARM_FCM_RESCHEDULED, false)
+            val syncState =
+                sharedPreferences.getString(PREF_SHARED_ALARM_NATIVE_SYNC_STATE, "") ?: ""
+            val status = computeNativeSharedResyncStatus(
+                syncState = syncState,
+                fcmRescheduledFlag = fcmRescheduled,
+                hasActiveCache = hasActiveCache,
+                cachedAlarmId = cachedId,
+                cachedTriggerAtMs = cachedTrigger,
+                expectedAlarmId = expectedAlarmId,
+                expectedTriggerAtMs = expectedTriggerAtMs,
+                hasNativeTimer = hasNativeTimer,
+                inMemoryAlarmId = inMemoryAlarmId,
+                inMemoryAlarmType = inMemoryAlarmType,
+                inMemoryTriggerAtMs = inMemoryTriggerAtMs
+            )
+            return NativeSharedResyncEvaluation(
+                status = status,
+                cachedAlarmId = cachedId,
+                cachedTriggerAtMs = cachedTrigger
+            )
+        }
     }
 
     fun hasPendingNativeSharedResync(
@@ -742,25 +1010,15 @@ object AlarmUtils {
         expectedAlarmId: String?,
         expectedTriggerAtMs: Long?
     ): Boolean {
-        synchronized(sharedCacheLock) {
-            if (sharedPreferences.getBoolean(PREF_SHARED_ALARM_FCM_RESCHEDULED, false)) {
-                return true
-            }
-            if (expectedTriggerAtMs != null && expectedTriggerAtMs > 0L) {
-                val cachedTrigger =
-                    sharedPreferences.getLong(PREF_SHARED_ALARM_TRIGGER_AT_MS, -1L)
-                if (cachedTrigger != expectedTriggerAtMs) {
-                    return true
-                }
-            }
-            if (!expectedAlarmId.isNullOrEmpty()) {
-                val cachedId = sharedPreferences.getString("flutter.shared_alarm_id", "") ?: ""
-                if (cachedId != expectedAlarmId) {
-                    return true
-                }
-            }
-            return false
-        }
+        return evaluateNativeSharedResync(
+            sharedPreferences = sharedPreferences,
+            expectedAlarmId = expectedAlarmId,
+            expectedTriggerAtMs = expectedTriggerAtMs,
+            hasNativeTimer = true,
+            inMemoryAlarmId = expectedAlarmId ?: "",
+            inMemoryAlarmType = "shared",
+            inMemoryTriggerAtMs = expectedTriggerAtMs ?: 0L
+        ).needsResync
     }
 
     fun resolveSharedAlarmSchedule(
@@ -768,7 +1026,8 @@ object AlarmUtils {
         sharedPreferences: android.content.SharedPreferences,
         sharedAlarmId: String,
         fallbackAlarmTime: String,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        persistTriggerUpdate: Boolean = true
     ): SharedBootSchedule {
         val meta = loadSharedScheduleMetadata(context, sharedPreferences, sharedAlarmId)
 
@@ -790,14 +1049,21 @@ object AlarmUtils {
             isOffsetBefore = meta.isOffsetBefore
         )
 
-        if (schedule.shouldPersistTriggerAtMs && schedule.scheduledTriggerAtMs > 0L) {
+        if (persistTriggerUpdate && schedule.shouldPersistTriggerAtMs && schedule.scheduledTriggerAtMs > 0L) {
             val formattedTime = SimpleDateFormat("HH:mm", Locale.getDefault())
                 .format(Date(schedule.scheduledTriggerAtMs))
             synchronized(sharedCacheLock) {
                 val currentActive =
                     sharedPreferences.getBoolean("flutter.has_active_shared_alarm", false)
                 val currentId = sharedPreferences.getString("flutter.shared_alarm_id", "") ?: ""
-                if (currentActive && currentId == sharedAlarmId) {
+                val currentTime = sharedPreferences.getString("flutter.shared_alarm_time", null)
+                val currentTrigger =
+                    sharedPreferences.getLong(PREF_SHARED_ALARM_TRIGGER_AT_MS, -1L)
+                if (currentActive &&
+                    currentId == sharedAlarmId &&
+                    currentTime == fallbackAlarmTime &&
+                    currentTrigger == meta.triggerAtMs
+                ) {
                     sharedPreferences.edit()
                         .putLong(PREF_SHARED_ALARM_TRIGGER_AT_MS, schedule.scheduledTriggerAtMs)
                         .putString("flutter.shared_alarm_time", formattedTime)
@@ -868,18 +1134,46 @@ object AlarmUtils {
 
     fun clearSharedAlarmCacheKeys(
         context: Context,
-        expectedAlarmId: String? = null
+        expectedAlarmId: String? = null,
+        expectedTriggerAtMs: Long? = null
+    ): Boolean {
+        val sharedPreferences =
+            context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        return clearSharedAlarmCacheKeysFromPrefs(
+            sharedPreferences = sharedPreferences,
+            expectedAlarmId = expectedAlarmId,
+            expectedTriggerAtMs = expectedTriggerAtMs
+        )
+    }
+
+    private fun logDebug(message: String) {
+        try {
+            Log.d("AlarmUtils", message)
+        } catch (_: RuntimeException) {
+            // Ignored when running plain JVM unit tests without Robolectric Log shadows.
+        }
+    }
+
+    internal fun clearSharedAlarmCacheKeysFromPrefs(
+        sharedPreferences: android.content.SharedPreferences,
+        expectedAlarmId: String? = null,
+        expectedTriggerAtMs: Long? = null
     ): Boolean {
         synchronized(sharedCacheLock) {
-            val sharedPreferences =
-                context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             val cachedId = sharedPreferences.getString("flutter.shared_alarm_id", "") ?: ""
             if (!expectedAlarmId.isNullOrEmpty() && cachedId.isNotEmpty() && cachedId != expectedAlarmId) {
-                Log.d(
-                    "AlarmUtils",
-                    "Skipping shared alarm cache clear for $expectedAlarmId; cache holds $cachedId"
-                )
+                logDebug("Skipping shared alarm cache clear for $expectedAlarmId; cache holds $cachedId")
                 return false
+            }
+            if (expectedTriggerAtMs != null && expectedTriggerAtMs > 0L) {
+                val cachedTrigger =
+                    sharedPreferences.getLong(PREF_SHARED_ALARM_TRIGGER_AT_MS, -1L)
+                if (cachedTrigger > 0L && cachedTrigger != expectedTriggerAtMs) {
+                    logDebug(
+                        "Skipping shared alarm cache clear for $expectedAlarmId; expected trigger=$expectedTriggerAtMs, cache holds $cachedTrigger"
+                    )
+                    return false
+                }
             }
             val editor = sharedPreferences.edit()
             editor.putBoolean("flutter.has_active_shared_alarm", false)
@@ -897,6 +1191,7 @@ object AlarmUtils {
             editor.remove(PREF_SHARED_ALARM_OFFSET_MINUTES)
             editor.remove(PREF_SHARED_ALARM_OFFSET_BEFORE)
             editor.remove(PREF_SHARED_ALARM_FCM_RESCHEDULED)
+            editor.remove(PREF_SHARED_ALARM_NATIVE_SYNC_STATE)
             editor.remove("flutter.shared_alarm_activity")
             editor.remove("flutter.shared_alarm_location")
             editor.remove("flutter.shared_alarm_location_data")
@@ -1047,7 +1342,7 @@ object AlarmUtils {
         smartControlCombinationType: Int = 0,
         scheduledTriggerAtMsOverride: Long? = null,
         fireAtMillisOverride: Long? = null
-    ) {
+    ): Boolean {
         val alarmType = if (isShared) "shared" else "local"
         val logdbHelper = LogDatabaseHelper(context)
         
@@ -1139,6 +1434,7 @@ object AlarmUtils {
             if (isActivity == 1) {
                 scheduleActivityMonitoring(context, alarmManager, isShared, triggerAtMillis)
             }
+            return true
         } catch (e: Exception) {
             Log.e("AlarmUtils", "Error scheduling $alarmType alarm: ${e.message}")
             
@@ -1159,6 +1455,7 @@ object AlarmUtils {
                 hasRung = 0,
                 alarmID = alarmID
             )
+            return false
         }
     }
 
@@ -1183,6 +1480,7 @@ object AlarmUtils {
             )
             
             alarmManager.cancel(pendingIntent)
+            pendingIntent.cancel()
             
             Log.d("AlarmUtils", "Canceled $alarmType alarm with ID: $alarmID")
             

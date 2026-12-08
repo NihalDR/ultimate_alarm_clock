@@ -2,11 +2,34 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:isar/isar.dart';
 import 'package:ultimate_alarm_clock/app/data/models/alarm_model.dart';
+import 'package:ultimate_alarm_clock/app/data/models/user_model.dart';
+import 'package:ultimate_alarm_clock/app/data/providers/firestore_provider.dart';
 import 'package:ultimate_alarm_clock/app/utils/timezone_utils.dart';
 import 'package:ultimate_alarm_clock/app/utils/utils.dart';
+
+// ignore: subtype_of_sealed_class
+class _FakeSnapshot implements DocumentSnapshot<Map<String, dynamic>> {
+  _FakeSnapshot(this._id, this._data);
+
+  final String _id;
+  final Map<String, dynamic> _data;
+
+  @override
+  String get id => _id;
+
+  @override
+  bool get exists => true;
+
+  @override
+  Map<String, dynamic>? data() => _data;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   group('AlarmModel serialization and coercion', () {
@@ -234,6 +257,222 @@ void main() {
             await tempDir.delete(recursive: true);
           }
         }
+      },
+    );
+
+    test(
+      'fromDocumentSnapshot ignores malformed mainAlarmTime when targetAlarmTime is valid',
+      () {
+        final user = UserModel(
+          fullName: 'Member One',
+          firstName: 'Member',
+          lastName: 'One',
+          email: 'member1@example.com',
+          id: 'user-1',
+        );
+        final snapshot = _FakeSnapshot('doc-bad-main-time', {
+          'alarmID': 'alarm-bad-main-time',
+          'ownerId': 'owner-1',
+          'ownerName': 'Owner',
+          'alarmTime': 'not-a-time',
+          'mainAlarmTime': 'bad-time',
+          'isTimezoneEnabled': true,
+          'timezoneId': 'America/New_York',
+          'targetAlarmTime': '14:30',
+          'targetAlarmDate': '2026-12-10',
+          'alarmDate': '',
+          'ringOn': false,
+          'days': List<bool>.filled(7, false),
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+          'offsetDetails': <String, dynamic>{},
+        });
+
+        final alarm = AlarmModel.fromDocumentSnapshot(
+          documentSnapshot: snapshot,
+          user: user,
+        );
+
+        expect(alarm.isTimezoneEnabled, isTrue);
+        expect(alarm.timezoneId, 'America/New_York');
+        expect(alarm.targetAlarmTime, '14:30');
+        expect(alarm.targetAlarmDate, '2026-12-10');
+      },
+    );
+
+    test(
+      'shared payloads keep base alarmDate and ringOn independent of member offsets',
+      () {
+        final nonRingOnShared = AlarmModel.fromMap({
+          'alarmID': 'shared-non-ring-on',
+          'ownerId': 'owner-1',
+          'ownerName': 'Owner',
+          'alarmTime': '23:45',
+          'mainAlarmTime': '23:45',
+          'alarmDate': '2026-12-08',
+          'mainAlarmDate': '',
+          'ringOn': true,
+          'mainRingOn': false,
+          'days': [false, true, false, false, false, false, false],
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+          'offsetDetails': {
+            'user-2': {
+              'offsetDuration': 30,
+              'isOffsetBefore': false,
+              'offsettedTime': '00:15',
+            },
+          },
+        });
+
+        final toMapPayload = AlarmModel.toMap(nonRingOnShared);
+        expect(toMapPayload['alarmTime'], '23:45');
+        expect(toMapPayload['mainAlarmTime'], '23:45');
+        expect(toMapPayload['alarmDate'], '');
+        expect(toMapPayload['mainAlarmDate'], '');
+        expect(toMapPayload['ringOn'], isFalse);
+        expect(toMapPayload['mainRingOn'], isFalse);
+
+        final ownerSavedShared = AlarmModel.fromMap({
+          'alarmID': 'shared-owner-saved',
+          'ownerId': 'owner-1',
+          'ownerName': 'Owner',
+          'alarmTime': '23:45',
+          'mainAlarmTime': '23:45',
+          'alarmDate': '',
+          'mainAlarmDate': '',
+          'ringOn': false,
+          'mainRingOn': false,
+          'days': [false, true, false, false, false, false, false],
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+          'offsetDetails': {
+            'user-2': {
+              'offsetDuration': 30,
+              'isOffsetBefore': false,
+              'offsettedTime': '00:15',
+            },
+          },
+        });
+
+        final updatePayload = FirestoreDb.buildSharedUpdatePayload(
+          liveData: {
+            'mainAlarmTime': '23:45',
+            'alarmDate': '2026-12-11',
+            'mainAlarmDate': '2026-12-11',
+            'ringOn': true,
+            'mainRingOn': true,
+            'offsetDetails': {
+              'user-2': {
+                'offsetDuration': 30,
+                'isOffsetBefore': false,
+                'offsettedTime': '00:15',
+              },
+            },
+          },
+          alarmRecord: ownerSavedShared,
+        );
+        expect(updatePayload['alarmTime'], '23:45');
+        expect(updatePayload['mainAlarmTime'], '23:45');
+        expect(updatePayload['alarmDate'], '');
+        expect(updatePayload['mainAlarmDate'], '');
+        expect(updatePayload['ringOn'], isFalse);
+        expect(updatePayload['mainRingOn'], isFalse);
+
+        final explicitRingOnShared = AlarmModel.fromMap({
+          'alarmID': 'shared-explicit-ring-on',
+          'ownerId': 'owner-1',
+          'ownerName': 'Owner',
+          'alarmTime': '23:45',
+          'mainAlarmTime': '23:45',
+          'alarmDate': '2026-12-15',
+          'mainAlarmDate': '2026-12-15',
+          'ringOn': true,
+          'mainRingOn': true,
+          'days': List<bool>.filled(7, false),
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+        });
+
+        final ringOnMap = AlarmModel.toMap(explicitRingOnShared);
+        expect(ringOnMap['alarmDate'], '2026-12-15');
+        expect(ringOnMap['mainAlarmDate'], '2026-12-15');
+        expect(ringOnMap['ringOn'], isTrue);
+        expect(ringOnMap['mainRingOn'], isTrue);
+      },
+    );
+
+    test(
+      'fromDocumentSnapshot recomputes shifted date and time despite stale offsettedTime and falls back when base time is unparseable',
+      () {
+        final user = UserModel(
+          fullName: 'Member One',
+          firstName: 'Member',
+          lastName: 'One',
+          email: 'member1@example.com',
+          id: 'user-1',
+        );
+
+        final recomputedSnapshot = _FakeSnapshot('doc-stale-offset', {
+          'alarmID': 'shared-stale-offset',
+          'ownerId': 'owner-1',
+          'ownerName': 'Owner',
+          'alarmTime': '08:00',
+          'mainAlarmTime': '23:30',
+          'alarmDate': '2026-12-10',
+          'mainAlarmDate': '2026-12-10',
+          'ringOn': true,
+          'mainRingOn': true,
+          'days': List<bool>.filled(7, false),
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+          'offsetDetails': {
+            'user-1': {
+              'offsetDuration': 45,
+              'isOffsetBefore': false,
+              'offsettedTime': '08:00',
+            },
+          },
+        });
+
+        final recomputed = AlarmModel.fromDocumentSnapshot(
+          documentSnapshot: recomputedSnapshot,
+          user: user,
+        );
+        expect(recomputed.alarmTime, '00:15');
+        expect(recomputed.minutesSinceMidnight, 15);
+        expect(recomputed.alarmDate.trim(), '2026-12-11');
+        expect(recomputed.ringOn, isTrue);
+        expect(recomputed.mainAlarmTime, '23:30');
+        expect(recomputed.mainAlarmDate, '2026-12-10');
+        expect(recomputed.mainRingOn, isTrue);
+
+        final fallbackSnapshot = _FakeSnapshot('doc-fallback-offset', {
+          'alarmID': 'shared-fallback-offset',
+          'ownerId': 'owner-1',
+          'ownerName': 'Owner',
+          'alarmTime': 'bad-time',
+          'mainAlarmTime': 'bad-main-time',
+          'alarmDate': '',
+          'ringOn': false,
+          'days': List<bool>.filled(7, false),
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+          'offsetDetails': {
+            'user-1': {
+              'offsetDuration': 45,
+              'isOffsetBefore': false,
+              'offsettedTime': '06:45',
+            },
+          },
+        });
+
+        final fallback = AlarmModel.fromDocumentSnapshot(
+          documentSnapshot: fallbackSnapshot,
+          user: user,
+        );
+        expect(fallback.alarmTime, '06:45');
+        expect(fallback.minutesSinceMidnight, 405);
       },
     );
   });

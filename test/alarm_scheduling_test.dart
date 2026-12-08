@@ -3625,4 +3625,570 @@ void main() {
       },
     );
   });
+
+  group('Spring-forward multi-day member offset lookback', () {
+    test(
+      'selectLatestAlarm finds dayOffset -2 occurrence across NY spring-forward without altering wantNextAlarm true',
+      () {
+        // Base Saturday 23:15 EST in America/New_York + 1440m AFTER crosses
+        // 2026-03-08 02:00 spring-forward and rings Monday 2026-03-09 00:15 EDT.
+        final satPlus1440 = AlarmModel.fromMap({
+          'alarmID': 'ny-sat-plus-1440',
+          'alarmTime': '00:15',
+          'mainAlarmTime': '23:15',
+          'minutesSinceMidnight': 15,
+          'days': [false, false, false, false, false, true, false], // Saturday (Mon-first)
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+          'isTimezoneEnabled': true,
+          'timezoneId': 'America/New_York',
+          'targetAlarmTime': '00:15',
+          'mainTargetAlarmTime': '23:15',
+        })
+          ..memberOffsetMinutes = 1440
+          ..memberOffsetBefore = false;
+
+        // Decoy fired Sunday 2026-03-08 22:00 EDT (150m ago at Mon 00:30 EDT).
+        // Only if satPlus1440 resolves base Saturday (-2 days = 15m ago) will
+        // satPlus1440 beat this decoy.
+        final sun2200Decoy = AlarmModel.fromMap({
+          'alarmID': 'ny-sun-decoy',
+          'alarmTime': '22:00',
+          'mainAlarmTime': '22:00',
+          'minutesSinceMidnight': 22 * 60,
+          'days': [false, false, false, false, false, false, true], // Sunday (Mon-first)
+          'isEnabled': true,
+          'isTimezoneEnabled': true,
+          'timezoneId': 'America/New_York',
+          'targetAlarmTime': '22:00',
+        });
+
+        // Base Monday 00:15 EDT - 1440m BEFORE rings Saturday 2026-03-07 23:15 EST.
+        final monMinus1440 = AlarmModel.fromMap({
+          'alarmID': 'ny-mon-minus-1440',
+          'alarmTime': '23:15',
+          'mainAlarmTime': '00:15',
+          'minutesSinceMidnight': 23 * 60 + 15,
+          'days': [true, false, false, false, false, false, false], // Monday (Mon-first)
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+          'isTimezoneEnabled': true,
+          'timezoneId': 'America/New_York',
+          'targetAlarmTime': '23:15',
+          'mainTargetAlarmTime': '00:15',
+        })
+          ..memberOffsetMinutes = 1440
+          ..memberOffsetBefore = true;
+
+        final sat2100Decoy = AlarmModel.fromMap({
+          'alarmID': 'ny-sat-decoy',
+          'alarmTime': '21:00',
+          'mainAlarmTime': '21:00',
+          'minutesSinceMidnight': 21 * 60,
+          'days': [false, false, false, false, false, true, false], // Saturday (Mon-first)
+          'isEnabled': true,
+          'isTimezoneEnabled': true,
+          'timezoneId': 'America/New_York',
+          'targetAlarmTime': '21:00',
+        });
+
+        // At Monday 2026-03-09 00:30 EDT (04:30 UTC), Saturday base is dayOffset = -2.
+        final fallbackRecord = _buildAlarm(
+          id: 'fallback',
+          hour: 0,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+          isEnabled: false,
+        )..minutesSinceMidnight = -1;
+
+        final mon0030Edt = DateTime.utc(2026, 3, 9, 4, 30).toLocal();
+        final recentPositive = Utils.selectLatestAlarm(
+          [sun2200Decoy, satPlus1440],
+          fallbackRecord,
+          wantNextAlarm: false,
+          now: mon0030Edt,
+        );
+        expect(recentPositive.alarmID, 'ny-sat-plus-1440');
+        expect(recentPositive.minutesSinceMidnight, 15);
+
+        // Before Monday 00:15 EDT (at 00:00 EDT = 04:00 UTC), wantNextAlarm: true stays intact.
+        final mon0000Edt = DateTime.utc(2026, 3, 9, 4, 0).toLocal();
+        final upcomingPositive = Utils.selectLatestAlarm(
+          [satPlus1440],
+          fallbackRecord,
+          wantNextAlarm: true,
+          now: mon0000Edt,
+        );
+        expect(upcomingPositive.alarmID, 'ny-sat-plus-1440');
+        expect(upcomingPositive.minutesSinceMidnight, 15);
+
+        // At Saturday 2026-03-07 23:30 EST (2026-03-08 04:30 UTC), Monday 00:15 EDT - 1440m
+        // fired 15m ago (Saturday 23:15 EST), beating Saturday 21:00 EST (150m ago).
+        final sat2330Est = DateTime.utc(2026, 3, 8, 4, 30).toLocal();
+        final recentNegative = Utils.selectLatestAlarm(
+          [sat2100Decoy, monMinus1440],
+          fallbackRecord,
+          wantNextAlarm: false,
+          now: sat2330Est,
+        );
+        expect(recentNegative.alarmID, 'ny-mon-minus-1440');
+        expect(recentNegative.minutesSinceMidnight, 23 * 60 + 15);
+
+        final sat2300Est = DateTime.utc(2026, 3, 8, 4, 0).toLocal();
+        final upcomingNegative = Utils.selectLatestAlarm(
+          [monMinus1440],
+          fallbackRecord,
+          wantNextAlarm: true,
+          now: sat2300Est,
+        );
+        expect(upcomingNegative.alarmID, 'ny-mon-minus-1440');
+        expect(upcomingNegative.minutesSinceMidnight, 23 * 60 + 15);
+      },
+    );
+  });
+
+  group('Shared cross-midnight editor round-trip', () {
+    test(
+      'preserves base non-ringOn state across restoreEditorScheduleFromLocal and persistence',
+      () {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        const secureStorageChannel = MethodChannel(
+          'plugins.it_nomads.com/flutter_secure_storage',
+        );
+        const prefsChannel = MethodChannel(
+          'plugins.flutter.io/shared_preferences',
+        );
+        const ulticlockChannel = MethodChannel('ulticlock');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(
+          secureStorageChannel,
+          (_) async => null,
+        );
+        messenger.setMockMethodCallHandler(
+          prefsChannel,
+          (call) async => call.method == 'getAll' ? <String, dynamic>{} : true,
+        );
+        messenger.setMockMethodCallHandler(
+          ulticlockChannel,
+          (_) async => null,
+        );
+        Get.testMode = true;
+        Get.put(GetStorageProvider());
+        Get.put(ThemeController());
+        Get.put<HomeController>(_StubHomeController());
+        Get.put<SettingsController>(_StubSettingsController());
+        try {
+          final mondayMorning = DateTime(2026, 12, 7, 10, 0);
+          // Member has +30m offset on a 23:45 non-ringOn shared alarm: member occurrence
+          // shifts to 00:15 next day (2026-12-08) while base alarmDate is empty and mainRingOn=false.
+          final restored = TimezoneUtils.restoreEditorScheduleFromLocal(
+            storedAlarmTime: const TimeOfDay(hour: 0, minute: 15),
+            storedMainAlarmTime: const TimeOfDay(hour: 23, minute: 45),
+            storedAlarmDate: DateTime(2026, 12, 8),
+            storedMainAlarmDate: null,
+            storedRingOn: false,
+            isTimezoneEnabled: false,
+            targetTimezoneId: '',
+            localTimezoneId: '',
+            isSharedAlarmEnabled: true,
+            offsetDuration: 30,
+            isOffsetBefore: false,
+            now: mondayMorning,
+          );
+
+          expect(restored.isFutureDate, isFalse);
+
+          final controller = AddOrUpdateAlarmController();
+          controller.alarmRecord.value = AlarmModel.fromMap({
+            'alarmID': 'shared-cross-midnight-roundtrip',
+            'ownerId': 'owner-1',
+            'ownerName': 'Owner',
+            'alarmTime': '00:15',
+            'mainAlarmTime': '23:45',
+            'minutesSinceMidnight': 15,
+            'alarmDate': '2026-12-08',
+            'mainAlarmDate': '',
+            'ringOn': false,
+            'mainRingOn': false,
+            'days': List<bool>.filled(7, false),
+            'isEnabled': true,
+            'isSharedAlarmEnabled': true,
+            'offsetDetails': {
+              'member-b': {
+                'offsetDuration': 30,
+                'isOffsetBefore': false,
+                'offsettedTime': '00:15',
+              },
+            },
+          });
+          controller.isSharedAlarmEnabled.value = true;
+          controller.offsetDuration.value = 30;
+          controller.isOffsetBefore.value = false;
+          controller.repeatDays.assignAll(List<bool>.filled(7, false));
+          controller.applyStoredScheduleRestoration(
+            localTimezoneId: '',
+            now: mondayMorning,
+          );
+
+          expect(controller.isFutureDate.value, isFalse);
+
+          final persistence = controller.resolvePersistenceSchedule(
+            now: mondayMorning,
+          );
+
+          expect(persistence.baseRingOn, isFalse);
+          expect(persistence.baseDate, DateTime(2026, 12, 7));
+
+          final updated = controller.updatedAlarmModel(now: mondayMorning);
+
+          expect(updated.ringOn, isFalse);
+          expect(updated.mainRingOn, isFalse);
+          expect(updated.alarmDate.trim(), '2026-12-07');
+          expect(updated.mainAlarmDate?.trim(), '2026-12-07');
+
+          final payload = AlarmModel.toMap(updated);
+          expect(payload['ringOn'], isFalse);
+          expect(payload['mainRingOn'], isFalse);
+          expect(payload['alarmDate'].toString().trim(), '2026-12-07');
+          expect(payload['mainAlarmDate'].toString().trim(), '2026-12-07');
+        } finally {
+          Get.reset();
+          messenger.setMockMethodCallHandler(ulticlockChannel, null);
+          messenger.setMockMethodCallHandler(prefsChannel, null);
+          messenger.setMockMethodCallHandler(secureStorageChannel, null);
+        }
+      },
+    );
+  });
+
+  group('reconcilePendingSharedDisableReplay missing remote doc', () {
+    test(
+      'repairs enabled SQLite mirror row when Firestore document was already deleted',
+      () async {
+        final localRow = AlarmModel.fromMap({
+          'alarmID': 'shared-deleted-remote',
+          'firestoreId': '',
+          'alarmTime': '10:00',
+          'mainAlarmTime': '10:00',
+          'minutesSinceMidnight': 600,
+          'days': List<bool>.filled(7, false),
+          'alarmDate': '2026-12-07 ',
+          'ringOn': true,
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+        });
+        final triggerMs = DateTime(2026, 12, 7, 10, 0).millisecondsSinceEpoch;
+        AlarmModel? repairedRow;
+        AlarmModel? scheduledRetryRow;
+
+        final acked = await HomeController.reconcilePendingSharedDisableReplay(
+          alarmId: 'shared-deleted-remote',
+          scheduledTriggerAtMs: triggerMs,
+          hasEnabledSqliteRow: (_) async => true,
+          findRemoteSharedAlarm: (_) async => null,
+          findEnabledSqliteAlarm: (_) async => localRow,
+          retryRepairSqlite: (row) async => (
+            firestoreCommitted: true,
+            sqliteCommitted: true,
+            persisted: true,
+            conflicted: false,
+          ),
+          scheduleSqliteRetry: (row) => scheduledRetryRow = row,
+          onRepaired: (row) async => repairedRow = row,
+        );
+
+        expect(acked, isTrue);
+        expect(repairedRow?.alarmID, 'shared-deleted-remote');
+        expect(scheduledRetryRow, isNull);
+      },
+    );
+
+    test(
+      'skips SQLite repair when a newer schedule owns the row for a deleted remote doc',
+      () async {
+        final newerLocalRow = AlarmModel.fromMap({
+          'alarmID': 'shared-reused-id',
+          'firestoreId': 'new-fs-doc',
+          'alarmTime': '11:30',
+          'mainAlarmTime': '11:30',
+          'minutesSinceMidnight': 690,
+          'days': List<bool>.filled(7, false),
+          'alarmDate': '2026-12-08 ',
+          'ringOn': true,
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+        });
+        final oldTriggerMs = DateTime(2026, 12, 7, 10, 0).millisecondsSinceEpoch;
+        var retryCalled = false;
+        var repairedCalled = false;
+
+        final acked = await HomeController.reconcilePendingSharedDisableReplay(
+          alarmId: 'shared-reused-id',
+          scheduledTriggerAtMs: oldTriggerMs,
+          hasEnabledSqliteRow: (_) async => true,
+          findRemoteSharedAlarm: (_) async => null,
+          findEnabledSqliteAlarm: (_) async => newerLocalRow,
+          retryRepairSqlite: (row) async {
+            retryCalled = true;
+            return (
+              firestoreCommitted: true,
+              sqliteCommitted: true,
+              persisted: true,
+              conflicted: false,
+            );
+          },
+          scheduleSqliteRetry: (_) {},
+          onRepaired: (_) async => repairedCalled = true,
+        );
+
+        expect(acked, isTrue);
+        expect(retryCalled, isFalse);
+        expect(repairedCalled, isFalse);
+      },
+    );
+
+    test(
+      'retains pending replay event when missing-doc SQLite repair fails',
+      () async {
+        final localRow = AlarmModel.fromMap({
+          'alarmID': 'shared-retry-needed',
+          'firestoreId': '',
+          'alarmTime': '10:00',
+          'mainAlarmTime': '10:00',
+          'minutesSinceMidnight': 600,
+          'days': List<bool>.filled(7, false),
+          'alarmDate': '2026-12-07 ',
+          'ringOn': true,
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+        });
+        final triggerMs = DateTime(2026, 12, 7, 10, 0).millisecondsSinceEpoch;
+        var scheduledRetryCalled = false;
+        var repairedCalled = false;
+
+        final acked = await HomeController.reconcilePendingSharedDisableReplay(
+          alarmId: 'shared-retry-needed',
+          scheduledTriggerAtMs: triggerMs,
+          hasEnabledSqliteRow: (_) async => true,
+          findRemoteSharedAlarm: (_) async => null,
+          findEnabledSqliteAlarm: (_) async => localRow,
+          retryRepairSqlite: (row) async => (
+            firestoreCommitted: true,
+            sqliteCommitted: false,
+            persisted: false,
+            conflicted: false,
+          ),
+          scheduleSqliteRetry: (_) => scheduledRetryCalled = true,
+          onRepaired: (_) async => repairedCalled = true,
+        );
+
+        expect(acked, isFalse);
+        expect(scheduledRetryCalled, isTrue);
+        expect(repairedCalled, isFalse);
+      },
+    );
+  });
+
+  group('HomeController native resync and scheduleAlarmIfNeeded outcomes', () {
+    test('parseNativeSharedResync and parseScheduleAlarmOutcome decode native maps', () {
+      expect(
+        HomeController.parseNativeSharedResync({
+          'needsResync': true,
+          'status': 'newer_native_schedule',
+          'hasNewerNativeSchedule': true,
+          'missingNativeTimer': false,
+        }),
+        (
+          needsResync: true,
+          hasNewerNativeSchedule: true,
+          missingNativeTimer: false,
+        ),
+      );
+      expect(
+        HomeController.parseNativeSharedResync({
+          'needsResync': true,
+          'status': 'missing_native_timer',
+          'hasNewerNativeSchedule': false,
+          'missingNativeTimer': true,
+        }),
+        (
+          needsResync: true,
+          hasNewerNativeSchedule: false,
+          missingNativeTimer: true,
+        ),
+      );
+
+      expect(
+        HomeController.parseScheduleAlarmOutcome({'status': 'stale_discarded'}),
+        (
+          isArmed: false,
+          isStaleDiscarded: true,
+          isBlockedNewerNative: false,
+          isFailed: false,
+        ),
+      );
+      expect(
+        HomeController.parseScheduleAlarmOutcome({'status': 'blocked_newer_native'}),
+        (
+          isArmed: false,
+          isStaleDiscarded: false,
+          isBlockedNewerNative: true,
+          isFailed: false,
+        ),
+      );
+      expect(
+        HomeController.parseScheduleAlarmOutcome({'status': 'already_scheduled'}),
+        (
+          isArmed: true,
+          isStaleDiscarded: false,
+          isBlockedNewerNative: false,
+          isFailed: false,
+        ),
+      );
+      expect(
+        HomeController.parseScheduleAlarmOutcome({'status': 'scheduled'}),
+        (
+          isArmed: true,
+          isStaleDiscarded: false,
+          isBlockedNewerNative: false,
+          isFailed: false,
+        ),
+      );
+    });
+
+    test(
+      'scheduleAlarmIfNeeded refuses overwrite on newer native schedule and skips tracking for stale or blocked outcomes',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        const secureStorageChannel = MethodChannel(
+          'plugins.it_nomads.com/flutter_secure_storage',
+        );
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(
+          secureStorageChannel,
+          (_) async => null,
+        );
+        const prefsChannel = MethodChannel(
+          'plugins.flutter.io/shared_preferences',
+        );
+        messenger.setMockMethodCallHandler(
+          prefsChannel,
+          (call) async => call.method == 'getAll' ? <String, dynamic>{} : true,
+        );
+        Get.testMode = true;
+        Get.put(GetStorageProvider());
+        Get.put(ThemeController());
+        const channel = MethodChannel('ulticlock');
+        final futureDt = DateTime.now().add(const Duration(hours: 2));
+        final hh = futureDt.hour.toString().padLeft(2, '0');
+        final mm = futureDt.minute.toString().padLeft(2, '0');
+        final futureDate =
+            '${futureDt.year}-${futureDt.month.toString().padLeft(2, '0')}-${futureDt.day.toString().padLeft(2, '0')}';
+
+        AlarmModel makeSharedAlarm(String id) => AlarmModel.fromMap({
+          'alarmID': id,
+          'firestoreId': 'fs-$id',
+          'alarmTime': '$hh:$mm',
+          'mainAlarmTime': '$hh:$mm',
+          'minutesSinceMidnight': futureDt.hour * 60 + futureDt.minute,
+          'days': List<bool>.filled(7, false),
+          'alarmDate': futureDate,
+          'mainAlarmDate': futureDate,
+          'ringOn': true,
+          'mainRingOn': true,
+          'isEnabled': true,
+          'isSharedAlarmEnabled': true,
+        });
+
+        try {
+          // 1. Newer native schedule present -> do not invoke scheduleAlarm.
+          var scheduleCalls = 0;
+          messenger.setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'hasPendingNativeSharedResync') {
+              return {
+                'needsResync': true,
+                'status': 'newer_native_schedule',
+                'hasNewerNativeSchedule': true,
+                'missingNativeTimer': false,
+              };
+            }
+            if (call.method == 'scheduleAlarm') {
+              scheduleCalls++;
+              return {'status': 'scheduled'};
+            }
+            return null;
+          });
+
+          final blockedByResyncController = HomeController();
+          await blockedByResyncController.scheduleAlarmIfNeeded(
+            makeSharedAlarm('shared-newer-native'),
+            true,
+          );
+          expect(scheduleCalls, 0);
+
+          // 2. stale_discarded & blocked_newer_native must NOT record dedup tracking.
+          for (final nonArmedStatus in [
+            'stale_discarded',
+            'blocked_newer_native',
+          ]) {
+            var count = 0;
+            messenger.setMockMethodCallHandler(channel, (call) async {
+              if (call.method == 'hasPendingNativeSharedResync') {
+                return false;
+              }
+              if (call.method == 'scheduleAlarm') {
+                count++;
+                return {'status': nonArmedStatus};
+              }
+              return null;
+            });
+
+            final controller = HomeController();
+            final alarm = makeSharedAlarm('shared-$nonArmedStatus');
+            await controller.scheduleAlarmIfNeeded(alarm, true);
+            await controller.scheduleAlarmIfNeeded(alarm, true);
+            expect(count, 2, reason: '$nonArmedStatus should not be cached/tracked');
+          }
+
+          // 3. scheduled & already_scheduled MUST record tracking and dedup repeat calls.
+          for (final armedStatus in ['scheduled', 'already_scheduled']) {
+            var count = 0;
+            messenger.setMockMethodCallHandler(channel, (call) async {
+              if (call.method == 'hasPendingNativeSharedResync') {
+                return false;
+              }
+              if (call.method == 'scheduleAlarm') {
+                count++;
+                return {'status': armedStatus};
+              }
+              return null;
+            });
+
+            final controller = HomeController();
+            final alarm = makeSharedAlarm('shared-$armedStatus');
+            await controller.scheduleAlarmIfNeeded(alarm, true);
+            await controller.scheduleAlarmIfNeeded(alarm, true);
+            expect(count, 1, reason: '$armedStatus should preserve dedup tracking');
+          }
+        } finally {
+          messenger.setMockMethodCallHandler(channel, null);
+          messenger.setMockMethodCallHandler(prefsChannel, null);
+          messenger.setMockMethodCallHandler(secureStorageChannel, null);
+          Get.reset();
+        }
+      },
+    );
+  });
+}
+
+class _StubHomeController extends HomeController {
+  @override
+  void onInit() {}
+}
+
+class _StubSettingsController extends SettingsController {
+  @override
+  void onInit() {}
 }

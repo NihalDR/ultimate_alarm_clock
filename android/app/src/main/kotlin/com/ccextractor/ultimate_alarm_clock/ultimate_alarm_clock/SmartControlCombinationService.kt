@@ -9,7 +9,9 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
+import java.util.Locale
 import androidx.core.app.NotificationCompat
 import com.ccextractor.ultimate_alarm_clock.LocationHelper
 import com.ccextractor.ultimate_alarm_clock.LogDatabaseHelper
@@ -47,6 +49,8 @@ class SmartControlCombinationService : Service() {
     companion object {
         private const val LOCATION_RADIUS_METERS = 500.0
         private const val CHECK_TIMEOUT_MS = 30_000L
+        internal const val LOCATION_MAX_AGE_MS = LocationHelper.MAX_LOCATION_AGE_MS
+        private val ALL_WEATHER_TYPES = setOf("sunny", "cloudy", "rainy", "windy", "stormy")
 
         internal fun parseCoordinates(raw: String): Pair<Double, Double>? {
             val parts = raw.trim().split(",")
@@ -99,6 +103,51 @@ class SmartControlCombinationService : Service() {
             )
         }
 
+        internal fun evaluateLocationFix(
+            locationConditionType: Int,
+            currentFix: LocationHelper.LocationFix?,
+            targetLat: Double,
+            targetLng: Double,
+            nowMillis: Long = System.currentTimeMillis(),
+            nowElapsedNanos: Long = 0L,
+            maxAgeMs: Long = LOCATION_MAX_AGE_MS
+        ): ConditionEvaluation {
+            if (locationConditionType == 0) {
+                return ConditionEvaluation(
+                    shouldRing = true,
+                    isRealResult = true,
+                    reason = "Location condition off"
+                )
+            }
+            if (currentFix == null || !currentFix.latitude.isFinite() || !currentFix.longitude.isFinite()) {
+                return ConditionEvaluation(
+                    shouldRing = true,
+                    isRealResult = false,
+                    reason = "Current location unavailable"
+                )
+            }
+            if (!LocationHelper.isFixFresh(
+                    fix = currentFix,
+                    nowMillis = nowMillis,
+                    nowElapsedNanos = nowElapsedNanos,
+                    maxAgeMs = maxAgeMs
+                )
+            ) {
+                return ConditionEvaluation(
+                    shouldRing = true,
+                    isRealResult = false,
+                    reason = "Current location fix is stale or missing timestamp"
+                )
+            }
+            return evaluateLocationDistance(
+                locationConditionType = locationConditionType,
+                currentLat = currentFix.latitude,
+                currentLng = currentFix.longitude,
+                targetLat = targetLat,
+                targetLng = targetLng
+            )
+        }
+
         internal fun parseWeatherTypes(input: String): String {
             val weatherMap = mapOf(
                 0 to "sunny",
@@ -120,6 +169,14 @@ class SmartControlCombinationService : Service() {
             }
         }
 
+        internal fun parseWeatherTypeSet(selectedCsv: String): Set<String> {
+            return selectedCsv
+                .split(",")
+                .map { it.trim().lowercase(Locale.ROOT) }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        }
+
         internal fun classifyWeather(rain: Double, cloudCover: Int, windSpeed10m: Double): String {
             return when {
                 rain > 0.0 && windSpeed10m > 40.0 -> "stormy"
@@ -135,10 +192,10 @@ class SmartControlCombinationService : Service() {
             weatherTypesRaw: String,
             currentWeather: String
         ): ConditionEvaluation {
-            val selectedTypes = parseWeatherTypes(weatherTypesRaw)
-            val allTypesSelected = selectedTypes == "sunny,cloudy,rainy,windy,stormy"
-            val weatherMatches =
-                selectedTypes.split(",").any { it.isNotEmpty() && it == currentWeather }
+            val selectedSet = parseWeatherTypeSet(parseWeatherTypes(weatherTypesRaw))
+            val allTypesSelected = selectedSet == ALL_WEATHER_TYPES
+            val normalizedCurrent = currentWeather.trim().lowercase(Locale.ROOT)
+            val weatherMatches = normalizedCurrent.isNotEmpty() && normalizedCurrent in selectedSet
             val shouldRing = when (weatherConditionType) {
                 0 -> true
                 1 -> weatherMatches
@@ -411,23 +468,15 @@ class SmartControlCombinationService : Service() {
             )
         }
 
-        val currentRaw = LocationHelper(this).getCurrentLocation()
-        val currentCoords = parseCoordinates(currentRaw)
-        if (currentCoords == null) {
-            Log.w("SmartControlCombination", "Current location unavailable: $currentRaw")
-            return ConditionEvaluation(
-                shouldRing = true,
-                isRealResult = false,
-                reason = "Current location unavailable"
-            )
-        }
-
-        return evaluateLocationDistance(
+        val currentFix = LocationHelper(this).getCurrentLocationFix(maxAgeMs = LOCATION_MAX_AGE_MS)
+        return evaluateLocationFix(
             locationConditionType = locationConditionType,
-            currentLat = currentCoords.first,
-            currentLng = currentCoords.second,
+            currentFix = currentFix,
             targetLat = targetCoords.first,
-            targetLng = targetCoords.second
+            targetLng = targetCoords.second,
+            nowMillis = System.currentTimeMillis(),
+            nowElapsedNanos = SystemClock.elapsedRealtimeNanos(),
+            maxAgeMs = LOCATION_MAX_AGE_MS
         )
     }
 
@@ -460,10 +509,15 @@ class SmartControlCombinationService : Service() {
             )
         }
 
-        val currentRaw = LocationHelper(this).getCurrentLocation()
-        val coords = parseCoordinates(currentRaw)
-        if (coords == null) {
-            Log.w("SmartControlCombination", "Location unavailable for weather check: $currentRaw")
+        val currentFix = LocationHelper(this).getCurrentLocationFix(maxAgeMs = LOCATION_MAX_AGE_MS)
+        if (currentFix == null || !LocationHelper.isFixFresh(
+                fix = currentFix,
+                nowMillis = System.currentTimeMillis(),
+                nowElapsedNanos = SystemClock.elapsedRealtimeNanos(),
+                maxAgeMs = LOCATION_MAX_AGE_MS
+            )
+        ) {
+            Log.w("SmartControlCombination", "Fresh location unavailable for weather check")
             return ConditionEvaluation(
                 shouldRing = true,
                 isRealResult = false,
@@ -472,7 +526,7 @@ class SmartControlCombinationService : Service() {
         }
 
         val weatherUrl =
-            "https://api.open-meteo.com/v1/forecast?latitude=${coords.first}&longitude=${coords.second}&current=rain,snowfall,cloud_cover,wind_speed_10m"
+            "https://api.open-meteo.com/v1/forecast?latitude=${currentFix.latitude}&longitude=${currentFix.longitude}&current=rain,snowfall,cloud_cover,wind_speed_10m"
         val connection = (URL(weatherUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 10_000

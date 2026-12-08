@@ -1319,7 +1319,10 @@ class Utils {
           return null;
         }
 
-        for (int dayOffset = -1; dayOffset <= 2; dayOffset++) {
+        final scanDays = alarm.memberOffsetMinutes > 0
+            ? ((alarm.memberOffsetMinutes + 1439) ~/ 1440 + 1).clamp(2, 7)
+            : 2;
+        for (int dayOffset = -scanDays; dayOffset <= scanDays; dayOffset++) {
           final candidateDate = DateTime(
             targetNow.year,
             targetNow.month,
@@ -1426,7 +1429,10 @@ class Utils {
                 : 0,
           );
 
-    for (int dayOffset = -1; dayOffset <= 2; dayOffset++) {
+    final scanDays = alarm.memberOffsetMinutes > 0
+        ? ((alarm.memberOffsetMinutes + 1439) ~/ 1440 + 1).clamp(2, 7)
+        : 2;
+    for (int dayOffset = -scanDays; dayOffset <= scanDays; dayOffset++) {
       final candidateDate = DateTime(
         currentTime.year,
         currentTime.month,
@@ -1529,15 +1535,21 @@ class Utils {
             effectiveMainTime.isNotEmpty)
         ? effectiveMainTime
         : alarm.alarmTime;
-    final effectiveAlarmMinutes = (!includeMemberOffsets &&
+    final parsedEffectiveMainTime = (!includeMemberOffsets &&
             alarm.memberOffsetMinutes != 0 &&
             effectiveMainTime.isNotEmpty)
-        ? timeOfDayToInt(stringToTimeOfDay(effectiveMainTime))
+        ? TimezoneUtils.parseTargetTimeOfDay(effectiveMainTime)
+        : null;
+    final effectiveAlarmMinutes = parsedEffectiveMainTime != null
+        ? timeOfDayToInt(parsedEffectiveMainTime)
         : alarm.minutesSinceMidnight;
     final effectiveAlarmDate = (!includeMemberOffsets &&
             alarm.memberOffsetMinutes != 0)
         ? effectiveMainDate
         : alarm.alarmDate;
+    final effectiveRingOn = includeMemberOffsets
+        ? alarm.ringOn
+        : (alarm.mainRingOn ?? alarm.ringOn);
     final effectiveTargetTime = includeMemberOffsets
         ? (alarm.targetAlarmTime ?? '')
         : (alarm.mainTargetAlarmTime ?? alarm.targetAlarmTime ?? '');
@@ -1548,7 +1560,7 @@ class Utils {
       effectiveAlarmTime,
       effectiveAlarmMinutes,
       effectiveAlarmDate,
-      alarm.ringOn,
+      effectiveRingOn,
       alarm.isSharedAlarmEnabled,
       alarm.isTimezoneEnabled,
       alarm.timezoneId,

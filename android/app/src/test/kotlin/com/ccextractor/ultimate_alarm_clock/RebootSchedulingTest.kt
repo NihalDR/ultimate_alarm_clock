@@ -630,7 +630,7 @@ class RebootSchedulingTest {
         val thursday1000Utc = utcMillis(2026, 12, 10, 10, 0)
         val thursday1100Utc = utcMillis(2026, 12, 10, 11, 0)
 
-        val unchangedTimeResult = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+        val unchangedOutcome = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
             newAlarmTime = "10:00",
             previousCachedTime = "10:00",
             days = "0000100", // Thursday (Sunday-first)
@@ -644,12 +644,13 @@ class RebootSchedulingTest {
             nowMillis = monday0900Utc,
             localTimeZone = utc
         )
-        assertNotNull(unchangedTimeResult)
-        assertEquals(thursday1000Utc, unchangedTimeResult!!.triggerAtMillis)
+        assertTrue(unchangedOutcome is AlarmUtils.FcmRescheduleOutcome.Scheduled)
+        val unchangedTimeResult = unchangedOutcome as AlarmUtils.FcmRescheduleOutcome.Scheduled
+        assertEquals(thursday1000Utc, unchangedTimeResult.triggerAtMillis)
         assertFalse(unchangedTimeResult.scheduleTimeChanged)
 
         // When remote edit changes time to 11:00 on Monday 09:00, repeat mask still targets Thursday 11:00
-        val changedTimeResult = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+        val changedOutcome = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
             newAlarmTime = "11:00",
             previousCachedTime = "10:00",
             days = "0000100",
@@ -663,8 +664,510 @@ class RebootSchedulingTest {
             nowMillis = monday0900Utc,
             localTimeZone = utc
         )
-        assertNotNull(changedTimeResult)
-        assertEquals(thursday1100Utc, changedTimeResult!!.triggerAtMillis)
+        assertTrue(changedOutcome is AlarmUtils.FcmRescheduleOutcome.Scheduled)
+        val changedTimeResult = changedOutcome as AlarmUtils.FcmRescheduleOutcome.Scheduled
+        assertEquals(thursday1100Utc, changedTimeResult.triggerAtMillis)
         assertTrue(changedTimeResult.scheduleTimeChanged)
+    }
+
+    @Test
+    fun fcmRescheduleDistinguishesRetryableLookupFailureFromAbsentMetadata() {
+        val utc = TimeZone.getTimeZone("UTC")
+        val monday0900Utc = utcMillis(2026, 12, 7, 9, 0)
+        val monday1000Utc = utcMillis(2026, 12, 7, 10, 0)
+
+        val lookupFailure = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "10:00",
+            previousCachedTime = "10:00",
+            days = "0000000",
+            alarmDate = "",
+            ringOn = 0,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            hasScheduleMetadata = false,
+            isMetadataLookupError = true,
+            nowMillis = monday0900Utc,
+            localTimeZone = utc
+        )
+        assertEquals(AlarmUtils.FcmRescheduleOutcome.RetryableLookupFailure, lookupFailure)
+
+        val legacyFallback = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "10:00",
+            previousCachedTime = "10:00",
+            days = "0000000",
+            alarmDate = "",
+            ringOn = 0,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            hasScheduleMetadata = false,
+            isMetadataLookupError = false,
+            nowMillis = monday0900Utc,
+            localTimeZone = utc
+        )
+        assertTrue(legacyFallback is AlarmUtils.FcmRescheduleOutcome.Scheduled)
+        val scheduledFallback = legacyFallback as AlarmUtils.FcmRescheduleOutcome.Scheduled
+        assertFalse(scheduledFallback.usedFullScheduleMetadata)
+        assertEquals(monday1000Utc, scheduledFallback.triggerAtMillis)
+    }
+
+    @Test
+    fun fcmRescheduleRecoversShiftedBaseTimeOrRequestsFullRefresh() {
+        val utc = TimeZone.getTimeZone("UTC")
+        val monday0900Utc = utcMillis(2026, 12, 7, 9, 0)
+        val tuesday0020Utc = utcMillis(2026, 12, 8, 0, 20)
+
+        // Monday 23:50 base + 30m member offset -> member rings Tuesday 00:20.
+        // Remote schedule-only FCM sends shifted newAlarmTime="00:20" without mainAlarmTime.
+        val recoveredOutcome = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "00:20",
+            previousCachedTime = "00:20",
+            days = "0100000", // Monday (Sunday-first)
+            alarmDate = "",
+            ringOn = 0,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            hasScheduleMetadata = true,
+            offsetMinutes = 30,
+            isOffsetBefore = false,
+            mainAlarmTime = null,
+            nowMillis = monday0900Utc,
+            localTimeZone = utc
+        )
+        assertTrue(recoveredOutcome is AlarmUtils.FcmRescheduleOutcome.Scheduled)
+        val recovered = recoveredOutcome as AlarmUtils.FcmRescheduleOutcome.Scheduled
+        assertEquals(tuesday0020Utc, recovered.triggerAtMillis)
+        assertEquals("23:50", recovered.recoveredMainAlarmTime)
+
+        val changedRecoveredOutcome = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "00:20",
+            previousCachedTime = "08:00",
+            days = "0100000", // Monday (Sunday-first)
+            alarmDate = "",
+            ringOn = 0,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            hasScheduleMetadata = true,
+            offsetMinutes = 30,
+            isOffsetBefore = false,
+            mainAlarmTime = null,
+            nowMillis = monday0900Utc,
+            localTimeZone = utc
+        )
+        assertTrue(changedRecoveredOutcome is AlarmUtils.FcmRescheduleOutcome.Scheduled)
+        val changedRecovered = changedRecoveredOutcome as AlarmUtils.FcmRescheduleOutcome.Scheduled
+        assertEquals(tuesday0020Utc, changedRecovered.triggerAtMillis)
+        assertEquals("23:50", changedRecovered.recoveredMainAlarmTime)
+        assertTrue(changedRecovered.scheduleTimeChanged)
+
+        // Target-timezone alarms edited remotely (stale cached targetAlarmTime) or
+        // >=1440m multi-day shifts cannot be unambiguously recovered locally.
+        val tzUnrecoverable = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "00:20",
+            previousCachedTime = "08:00",
+            days = "0100000",
+            alarmDate = "",
+            ringOn = 0,
+            isTimezoneEnabled = 1,
+            timezoneId = "America/New_York",
+            targetAlarmTime = "23:50",
+            targetAlarmDate = "",
+            hasScheduleMetadata = true,
+            offsetMinutes = 30,
+            isOffsetBefore = false,
+            mainAlarmTime = null,
+            nowMillis = monday0900Utc,
+            localTimeZone = utc
+        )
+        assertEquals(AlarmUtils.FcmRescheduleOutcome.NeedsFullRefresh, tzUnrecoverable)
+
+        val multiDayUnrecoverable = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "00:20",
+            previousCachedTime = "00:20",
+            days = "0100000",
+            alarmDate = "",
+            ringOn = 0,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            hasScheduleMetadata = true,
+            offsetMinutes = 1440,
+            isOffsetBefore = false,
+            mainAlarmTime = null,
+            nowMillis = monday0900Utc,
+            localTimeZone = utc
+        )
+        assertEquals(AlarmUtils.FcmRescheduleOutcome.NeedsFullRefresh, multiDayUnrecoverable)
+    }
+
+    @Test
+    fun fcmRescheduleDatelessAgainstStaleCachedDateRequestsFullRefreshWhileExplicitPastTriggerConfirmsNone() {
+        val utc = TimeZone.getTimeZone("UTC")
+        val monday0900Utc = utcMillis(2026, 12, 7, 9, 0)
+        val sunday1000Utc = utcMillis(2026, 12, 6, 10, 0)
+
+        val staleCachedDateOutcome = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "10:00",
+            previousCachedTime = "10:00",
+            days = "0000000",
+            alarmDate = "2026-12-06",
+            ringOn = 1,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            hasScheduleMetadata = true,
+            payloadAlarmDate = null,
+            payloadTriggerAtMs = null,
+            nowMillis = monday0900Utc,
+            localTimeZone = utc
+        )
+        assertEquals(AlarmUtils.FcmRescheduleOutcome.NeedsFullRefresh, staleCachedDateOutcome)
+
+        val explicitPastTriggerOutcome = AlarmUtils.computeFcmRescheduledTriggerAtMillis(
+            newAlarmTime = "10:00",
+            previousCachedTime = "10:00",
+            days = "0000000",
+            alarmDate = "2026-12-06",
+            ringOn = 1,
+            isTimezoneEnabled = 0,
+            timezoneId = "",
+            targetAlarmTime = null,
+            targetAlarmDate = null,
+            hasScheduleMetadata = true,
+            payloadAlarmDate = null,
+            payloadTriggerAtMs = sunday1000Utc,
+            nowMillis = monday0900Utc,
+            localTimeZone = utc
+        )
+        assertEquals(AlarmUtils.FcmRescheduleOutcome.ConfirmedNoOccurrence, explicitPastTriggerOutcome)
+    }
+
+    @Test
+    fun bootReceiverSnapshotGuardAndArmPlanPreserveTriggerAndGraceWindowIdentity() {
+        val baseSnapshot = BootReceiver.Companion.SharedBootSnapshot(
+            hasActive = true,
+            alarmTime = "10:00",
+            alarmId = "shared-1",
+            triggerAtMs = 500_000L,
+            fcmRescheduled = false,
+            syncState = AlarmUtils.SYNC_STATE_CACHE_UPDATED
+        )
+        assertTrue(
+            BootReceiver.isSnapshotUnchanged(
+                baseSnapshot,
+                baseSnapshot.copy()
+            )
+        )
+        assertFalse(
+            BootReceiver.isSnapshotUnchanged(
+                baseSnapshot,
+                baseSnapshot.copy(alarmTime = "11:00")
+            )
+        )
+        assertFalse(
+            BootReceiver.isSnapshotUnchanged(
+                baseSnapshot,
+                baseSnapshot.copy(triggerAtMs = 600_000L)
+            )
+        )
+        assertFalse(
+            BootReceiver.isSnapshotUnchanged(
+                baseSnapshot,
+                baseSnapshot.copy(fcmRescheduled = true)
+            )
+        )
+
+        val nowMs = 1_000_000L
+        val futureSchedule = com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.SharedBootSchedule(
+            intervalToAlarm = 400_000L,
+            scheduledTriggerAtMs = 1_500_000L,
+            shouldClearCache = false,
+            shouldPersistTriggerAtMs = false
+        )
+        assertEquals(
+            Pair(500_000L, 1_500_000L),
+            BootReceiver.resolveBootArmPlan(
+                futureSchedule,
+                nowMs
+            )
+        )
+
+        val graceTriggerMs = nowMs - 30_000L
+        val graceSchedule = com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.SharedBootSchedule(
+            intervalToAlarm = 1000L,
+            scheduledTriggerAtMs = graceTriggerMs,
+            shouldClearCache = false,
+            shouldPersistTriggerAtMs = false
+        )
+        assertEquals(
+            Pair(1000L, nowMs + 1000L),
+            BootReceiver.resolveBootArmPlan(
+                graceSchedule,
+                nowMs
+            )
+        )
+    }
+
+    @Test
+    fun nativeSharedResyncAndClearCacheGuardRespectFcmAuthorityAndTriggerId() {
+        val prefs = InMemorySharedPreferences()
+        prefs.edit()
+            .putBoolean("flutter.has_active_shared_alarm", true)
+            .putString("flutter.shared_alarm_id", "shared-1")
+            .putString("flutter.shared_alarm_time", "10:00")
+            .putLong(AlarmUtils.PREF_SHARED_ALARM_TRIGGER_AT_MS, 2000L)
+            .putBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, true)
+            .putString(
+                AlarmUtils.PREF_SHARED_ALARM_NATIVE_SYNC_STATE,
+                AlarmUtils.SYNC_STATE_FCM_ARMED
+            )
+            .apply()
+
+        val missingTimerEval = AlarmUtils.evaluateNativeSharedResync(
+            sharedPreferences = prefs,
+            expectedAlarmId = "shared-1",
+            expectedTriggerAtMs = 2000L,
+            hasNativeTimer = false
+        )
+        assertEquals(
+            AlarmUtils.NativeSharedSyncStatus.MISSING_NATIVE_TIMER,
+            missingTimerEval.status
+        )
+        assertTrue(missingTimerEval.needsResync)
+
+        val newerNativeEval = AlarmUtils.evaluateNativeSharedResync(
+            sharedPreferences = prefs,
+            expectedAlarmId = "shared-1",
+            expectedTriggerAtMs = 1000L,
+            hasNativeTimer = true,
+            inMemoryAlarmId = "shared-1",
+            inMemoryAlarmType = "shared",
+            inMemoryTriggerAtMs = 2000L
+        )
+        assertEquals(
+            AlarmUtils.NativeSharedSyncStatus.NEWER_NATIVE_SCHEDULE,
+            newerNativeEval.status
+        )
+        assertFalse(newerNativeEval.needsResync)
+        assertTrue(newerNativeEval.hasNewerNativeSchedule)
+        assertFalse(newerNativeEval.shouldAllowFlutterArm)
+
+        val matchingArmedNeedsResync = AlarmUtils.evaluateNativeSharedResync(
+            sharedPreferences = prefs,
+            expectedAlarmId = "shared-1",
+            expectedTriggerAtMs = 2000L,
+            hasNativeTimer = true,
+            inMemoryAlarmId = "shared-1",
+            inMemoryAlarmType = "shared",
+            inMemoryTriggerAtMs = 2000L
+        )
+        assertEquals(
+            AlarmUtils.NativeSharedSyncStatus.NEEDS_FULL_RESYNC,
+            matchingArmedNeedsResync.status
+        )
+        assertTrue(matchingArmedNeedsResync.needsResync)
+
+        prefs.edit()
+            .putBoolean(AlarmUtils.PREF_SHARED_ALARM_FCM_RESCHEDULED, false)
+            .putString(
+                AlarmUtils.PREF_SHARED_ALARM_NATIVE_SYNC_STATE,
+                AlarmUtils.SYNC_STATE_NONE
+            )
+            .apply()
+        val inSyncEval = AlarmUtils.evaluateNativeSharedResync(
+            sharedPreferences = prefs,
+            expectedAlarmId = "shared-1",
+            expectedTriggerAtMs = 2000L,
+            hasNativeTimer = true,
+            inMemoryAlarmId = "shared-1",
+            inMemoryAlarmType = "shared",
+            inMemoryTriggerAtMs = 2000L
+        )
+        assertEquals(
+            AlarmUtils.NativeSharedSyncStatus.IN_SYNC,
+            inSyncEval.status
+        )
+        assertFalse(inSyncEval.needsResync)
+
+        prefs.edit()
+            .putString(
+                AlarmUtils.PREF_SHARED_ALARM_NATIVE_SYNC_STATE,
+                AlarmUtils.SYNC_STATE_NEEDS_FULL_REFRESH
+            )
+            .apply()
+        val refreshEval = AlarmUtils.evaluateNativeSharedResync(
+            sharedPreferences = prefs,
+            expectedAlarmId = "shared-1",
+            expectedTriggerAtMs = 2000L,
+            hasNativeTimer = true,
+            inMemoryAlarmId = "shared-1",
+            inMemoryAlarmType = "shared",
+            inMemoryTriggerAtMs = 2000L
+        )
+        assertEquals(
+            AlarmUtils.NativeSharedSyncStatus.NEEDS_FULL_RESYNC,
+            refreshEval.status
+        )
+        assertTrue(refreshEval.needsResync)
+
+        // Clearing with mismatched expectedTriggerAtMs must NOT clobber newer cache.
+        val rejectedClear = AlarmUtils.clearSharedAlarmCacheKeysFromPrefs(
+            sharedPreferences = prefs,
+            expectedAlarmId = "shared-1",
+            expectedTriggerAtMs = 1000L
+        )
+        assertFalse(rejectedClear)
+        assertTrue(prefs.getBoolean("flutter.has_active_shared_alarm", false))
+
+        val acceptedClear = AlarmUtils.clearSharedAlarmCacheKeysFromPrefs(
+            sharedPreferences = prefs,
+            expectedAlarmId = "shared-1",
+            expectedTriggerAtMs = 2000L
+        )
+        assertTrue(acceptedClear)
+        assertFalse(prefs.getBoolean("flutter.has_active_shared_alarm", true))
+    }
+
+    @Test
+    fun smartControlWeatherOrderIndependentAndStaleLocationTreatedAsIndeterminate() {
+        // Order-independent all-weather CSV ("[4, 2, 0, 3, 1]" == all 5 types)
+        val allWeatherReordered = SmartControlCombinationService.evaluateWeatherMatch(
+            weatherConditionType = 2,
+            weatherTypesRaw = "[4, 2, 0, 3, 1]",
+            currentWeather = "sunny"
+        )
+        assertTrue(allWeatherReordered.isRealResult)
+        assertTrue(allWeatherReordered.shouldRing)
+
+        val subsetNotMatching = SmartControlCombinationService.evaluateWeatherMatch(
+            weatherConditionType = 1,
+            weatherTypesRaw = "[4, 2]",
+            currentWeather = "sunny"
+        )
+        assertTrue(subsetNotMatching.isRealResult)
+        assertFalse(subsetNotMatching.shouldRing)
+
+        val nowMs = 10_000_000L
+        val missingLoc = SmartControlCombinationService.evaluateLocationFix(
+            locationConditionType = 1,
+            currentFix = null,
+            targetLat = 37.7749,
+            targetLng = -122.4194,
+            nowMillis = nowMs
+        )
+        assertFalse(missingLoc.isRealResult)
+
+        val untimestampedLoc = SmartControlCombinationService.evaluateLocationFix(
+            locationConditionType = 1,
+            currentFix = LocationHelper.LocationFix(
+                latitude = 37.7749,
+                longitude = -122.4194,
+                timeMs = 0L
+            ),
+            targetLat = 37.7749,
+            targetLng = -122.4194,
+            nowMillis = nowMs
+        )
+        assertFalse(untimestampedLoc.isRealResult)
+
+        val staleLoc = SmartControlCombinationService.evaluateLocationFix(
+            locationConditionType = 1,
+            currentFix = LocationHelper.LocationFix(
+                latitude = 37.7749,
+                longitude = -122.4194,
+                timeMs = nowMs - LocationHelper.MAX_LOCATION_AGE_MS - 1L
+            ),
+            targetLat = 37.7749,
+            targetLng = -122.4194,
+            nowMillis = nowMs
+        )
+        assertFalse(staleLoc.isRealResult)
+
+        val decision = SmartControlCombinationService.evaluateCombinationDecision(
+            combinationType = 0,
+            results = listOf(staleLoc),
+            timedOut = false
+        )
+        assertFalse(decision.recordIgnored)
+        assertEquals(
+            SmartControlCombinationService.CombinationAction.RING,
+            decision.action
+        )
+    }
+
+    private class InMemorySharedPreferences : android.content.SharedPreferences {
+        private val data = mutableMapOf<String, Any?>()
+
+        override fun getAll(): MutableMap<String, *> = data.toMutableMap()
+        override fun getString(key: String?, defValue: String?): String? =
+            (data[key] as? String) ?: defValue
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            (data[key] as? Set<String>)?.toMutableSet() ?: defValues
+        override fun getInt(key: String?, defValue: Int): Int =
+            (data[key] as? Int) ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long =
+            (data[key] as? Long) ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float =
+            (data[key] as? Float) ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean =
+            (data[key] as? Boolean) ?: defValue
+        override fun contains(key: String?): Boolean = data.containsKey(key)
+        override fun edit(): android.content.SharedPreferences.Editor = EditorImpl()
+        override fun registerOnSharedPreferenceChangeListener(
+            listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?
+        ) {}
+        override fun unregisterOnSharedPreferenceChangeListener(
+            listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?
+        ) {}
+
+        private inner class EditorImpl : android.content.SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            private var clearAll = false
+
+            override fun putString(key: String?, value: String?): android.content.SharedPreferences.Editor = apply {
+                if (key != null) pending[key] = value
+            }
+            override fun putStringSet(key: String?, values: MutableSet<String>?): android.content.SharedPreferences.Editor = apply {
+                if (key != null) pending[key] = values?.toSet()
+            }
+            override fun putInt(key: String?, value: Int): android.content.SharedPreferences.Editor = apply {
+                if (key != null) pending[key] = value
+            }
+            override fun putLong(key: String?, value: Long): android.content.SharedPreferences.Editor = apply {
+                if (key != null) pending[key] = value
+            }
+            override fun putFloat(key: String?, value: Float): android.content.SharedPreferences.Editor = apply {
+                if (key != null) pending[key] = value
+            }
+            override fun putBoolean(key: String?, value: Boolean): android.content.SharedPreferences.Editor = apply {
+                if (key != null) pending[key] = value
+            }
+            override fun remove(key: String?): android.content.SharedPreferences.Editor = apply {
+                if (key != null) pending[key] = null
+            }
+            override fun clear(): android.content.SharedPreferences.Editor = apply {
+                clearAll = true
+            }
+            override fun commit(): Boolean {
+                apply()
+                return true
+            }
+            override fun apply() {
+                if (clearAll) data.clear()
+                for ((k, v) in pending) {
+                    if (v == null) data.remove(k) else data[k] = v
+                }
+            }
+        }
     }
 }

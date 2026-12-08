@@ -81,6 +81,8 @@ class AlarmModel {
   @ignore
   String? mainAlarmDate;
   @ignore
+  bool? mainRingOn;
+  @ignore
   DateTime? targetShiftedInstant;
   @ignore
   int memberOffsetMinutes = 0;
@@ -90,7 +92,8 @@ class AlarmModel {
   List<Map>? offsetDetails;
 
   AlarmModel(
-      {required this.alarmTime,
+      {this.firestoreId,
+      required this.alarmTime,
       required this.alarmID,
       this.sharedUserIds = const [],
       required this.ownerId,
@@ -123,6 +126,7 @@ class AlarmModel {
       this.offsetDetails = const [{}],
       required this.mainAlarmTime,
       this.mainAlarmDate,
+      this.mainRingOn,
       required this.label,
       required this.isOneTime,
       required this.snoozeDuration,
@@ -169,9 +173,14 @@ class AlarmModel {
     isSharedAlarmEnabled = _asBool(data['isSharedAlarmEnabled'], false);
     offsetDetails = _asOffsetDetailsList(data['offsetDetails']);
 
+    String? baseLocalTimeStr;
     if (isSharedAlarmEnabled && user != null) {
       final baseAlarmTime = _nonEmptyAlarmTime(data['alarmTime']);
       mainAlarmTime = _asString(data['mainAlarmTime'], baseAlarmTime);
+      baseLocalTimeStr =
+          (mainAlarmTime != null && mainAlarmTime!.isNotEmpty)
+              ? mainAlarmTime!
+              : baseAlarmTime;
       alarmTime = baseAlarmTime;
       minutesSinceMidnight = _safeMinutesSinceMidnight(
         data['minutesSinceMidnight'],
@@ -256,12 +265,6 @@ class AlarmModel {
 
     activityMonitor = _asInt(data['activityMonitor'], 0);
     alarmDate = _asString(data['alarmDate'], '');
-    final mapMainDate = data['mainAlarmDate']?.toString().trim();
-    mainAlarmDate = (mapMainDate != null && mapMainDate.isNotEmpty)
-        ? data['mainAlarmDate'].toString()
-        : (isSharedAlarmEnabled && alarmDate.trim().isNotEmpty
-            ? alarmDate
-            : null);
     profile = _asString(data['profile'], 'Default');
 
     isGuardian = _asBool(data['isGuardian'], false);
@@ -269,6 +272,7 @@ class AlarmModel {
     guardian = _asString(data['guardian'], '');
     isCall = _asBool(data['isCall'], false);
     ringOn = _asBool(data['ringOn'], false);
+    mainRingOn = isSharedAlarmEnabled ? ringOn : null;
     isSunriseEnabled = _asBool(data['isSunriseEnabled'], false);
     sunriseDuration = _asInt(data['sunriseDuration'], 30);
     sunriseIntensity = _asDouble(data['sunriseIntensity'], 1.0);
@@ -282,12 +286,11 @@ class AlarmModel {
       data['targetAlarmTime']?.toString(),
     );
     final rawTargetDate = data['targetAlarmDate']?.toString().trim();
-    final rawBaseAlarmDate = data['mainAlarmDate']?.toString().trim();
-    mainAlarmDate = (rawBaseAlarmDate != null && rawBaseAlarmDate.isNotEmpty)
+    final hasExplicitMainDate = data.containsKey('mainAlarmDate') &&
+        data['mainAlarmDate'] != null;
+    mainAlarmDate = hasExplicitMainDate
         ? data['mainAlarmDate'].toString()
-        : (isSharedAlarmEnabled && alarmDate.trim().isNotEmpty
-            ? alarmDate
-            : null);
+        : (isSharedAlarmEnabled ? alarmDate : null);
     mainTargetAlarmTime = normalizedTargetTime;
     mainTargetAlarmDate =
         (rawTargetDate != null && rawTargetDate.isNotEmpty) ? rawTargetDate : null;
@@ -301,29 +304,46 @@ class AlarmModel {
       if (memberOffset != null && memberOffset.offsetDuration != 0) {
         memberOffsetMinutes = memberOffset.offsetDuration;
         memberOffsetBefore = memberOffset.isOffsetBefore;
-        final baseLocalDate = Utils.tryParseAlarmDate(mainAlarmDate ?? alarmDate);
-        if (baseLocalDate != null) {
-          final baseLocalTod = Utils.stringToTimeOfDay(
-            (mainAlarmTime != null && mainAlarmTime!.isNotEmpty)
-                ? mainAlarmTime!
-                : alarmTime,
-          );
-          final baseLocalDt = DateTime(
-            baseLocalDate.year,
-            baseLocalDate.month,
-            baseLocalDate.day,
-            baseLocalTod.hour,
-            baseLocalTod.minute,
-          );
-          final shiftedLocalDt = memberOffset.isOffsetBefore
-              ? baseLocalDt.subtract(Duration(minutes: memberOffset.offsetDuration))
-              : baseLocalDt.add(Duration(minutes: memberOffset.offsetDuration));
-          alarmDate = '${shiftedLocalDt.toString().substring(0, 10)} ';
-          final shiftedTimeStr = Utils.timeOfDayToString(
-            TimeOfDay.fromDateTime(shiftedLocalDt),
-          );
-          if (alarmTime == (mainAlarmTime ?? alarmTime)) {
-            alarmTime = shiftedTimeStr;
+        final baseLocalTod =
+            TimezoneUtils.parseTargetTimeOfDay(baseLocalTimeStr);
+        if (baseLocalTod != null) {
+          final baseLocalDate =
+              Utils.tryParseAlarmDate(mainAlarmDate ?? alarmDate);
+          if (baseLocalDate != null) {
+            final baseLocalDt = DateTime(
+              baseLocalDate.year,
+              baseLocalDate.month,
+              baseLocalDate.day,
+              baseLocalTod.hour,
+              baseLocalTod.minute,
+            );
+            final shiftedLocalDt = memberOffset.isOffsetBefore
+                ? baseLocalDt
+                    .subtract(Duration(minutes: memberOffset.offsetDuration))
+                : baseLocalDt
+                    .add(Duration(minutes: memberOffset.offsetDuration));
+            alarmDate = '${shiftedLocalDt.toString().substring(0, 10)} ';
+            alarmTime = Utils.timeOfDayToString(
+              TimeOfDay.fromDateTime(shiftedLocalDt),
+            );
+            minutesSinceMidnight =
+                shiftedLocalDt.hour * 60 + shiftedLocalDt.minute;
+          } else {
+            final nominalBase = DateTime(
+              2000,
+              1,
+              2,
+              baseLocalTod.hour,
+              baseLocalTod.minute,
+            );
+            final shiftedLocalDt = memberOffset.isOffsetBefore
+                ? nominalBase
+                    .subtract(Duration(minutes: memberOffset.offsetDuration))
+                : nominalBase
+                    .add(Duration(minutes: memberOffset.offsetDuration));
+            alarmTime = Utils.timeOfDayToString(
+              TimeOfDay.fromDateTime(shiftedLocalDt),
+            );
             minutesSinceMidnight =
                 shiftedLocalDt.hour * 60 + shiftedLocalDt.minute;
           }
@@ -349,6 +369,7 @@ class AlarmModel {
 
   AlarmModel fromMapSQFlite(Map<String, dynamic> map) {
     return AlarmModel(
+      firestoreId: map['firestoreId']?.toString(),
       alarmTime: map['alarmTime'],
       alarmID: map['alarmID'],
       isEnabled: map['isEnabled'] == 1,
@@ -542,12 +563,11 @@ class AlarmModel {
 
     activityMonitor = _asInt(data['activityMonitor'], 0);
     alarmDate = _asString(data['alarmDate'], '');
-    final mapMainDate = data['mainAlarmDate']?.toString().trim();
-    mainAlarmDate = (mapMainDate != null && mapMainDate.isNotEmpty)
+    final hasMapMainDate =
+        data.containsKey('mainAlarmDate') && data['mainAlarmDate'] != null;
+    mainAlarmDate = hasMapMainDate
         ? data['mainAlarmDate'].toString()
-        : (isSharedAlarmEnabled && alarmDate.trim().isNotEmpty
-            ? alarmDate
-            : null);
+        : (isSharedAlarmEnabled ? alarmDate : null);
     profile = _asString(data['profile'], 'Default');
 
     isGuardian = _asBool(data['isGuardian'], false);
@@ -555,6 +575,9 @@ class AlarmModel {
     guardian = _asString(data['guardian'], '');
     isCall = _asBool(data['isCall'], false);
     ringOn = _asBool(data['ringOn'], false);
+    mainRingOn = data['mainRingOn'] != null
+        ? _asBool(data['mainRingOn'], ringOn)
+        : (isSharedAlarmEnabled ? ringOn : null);
     isSunriseEnabled = _asBool(data['isSunriseEnabled'], false);
     sunriseDuration = _asInt(data['sunriseDuration'], 30);
     sunriseIntensity = _asDouble(data['sunriseIntensity'], 1.0);
@@ -628,8 +651,7 @@ class AlarmModel {
       'volMax': alarmRecord.volMax,
       'activityMonitor': alarmRecord.activityMonitor,
       'alarmDate': (alarmRecord.isSharedAlarmEnabled &&
-              alarmRecord.mainAlarmDate != null &&
-              alarmRecord.mainAlarmDate!.isNotEmpty)
+              alarmRecord.mainAlarmDate != null)
           ? alarmRecord.mainAlarmDate!
           : alarmRecord.alarmDate,
       'profile': alarmRecord.profile,
@@ -637,7 +659,9 @@ class AlarmModel {
       'guardianTimer': alarmRecord.guardianTimer,
       'guardian': alarmRecord.guardian,
       'isCall': alarmRecord.isCall,
-      'ringOn': alarmRecord.ringOn,
+      'ringOn': alarmRecord.isSharedAlarmEnabled
+          ? (alarmRecord.mainRingOn ?? alarmRecord.ringOn)
+          : alarmRecord.ringOn,
       'isSunriseEnabled': alarmRecord.isSunriseEnabled,
       'sunriseDuration': alarmRecord.sunriseDuration,
       'sunriseIntensity': alarmRecord.sunriseIntensity,
@@ -654,13 +678,9 @@ class AlarmModel {
 
     if (alarmRecord.isSharedAlarmEnabled) {
       alarmMap['mainAlarmTime'] = alarmRecord.mainAlarmTime;
-      final baseDate = (alarmRecord.mainAlarmDate != null &&
-              alarmRecord.mainAlarmDate!.isNotEmpty)
-          ? alarmRecord.mainAlarmDate!
-          : alarmRecord.alarmDate;
-      if (baseDate.isNotEmpty) {
-        alarmMap['mainAlarmDate'] = baseDate;
-      }
+      final baseDate = alarmRecord.mainAlarmDate ?? alarmRecord.alarmDate;
+      alarmMap['mainAlarmDate'] = baseDate;
+      alarmMap['mainRingOn'] = alarmRecord.mainRingOn ?? alarmRecord.ringOn;
       alarmMap['offsetDetails'] = alarmRecord.offsetDetails;
     }
     return alarmMap;

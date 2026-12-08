@@ -1027,7 +1027,10 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                           .resolvePersistenceSchedule();
                                       final targetStorage = controller
                                           .resolveTargetStorageFields(
-                                        ringOn: persistence.ringOn,
+                                        ringOn: controller
+                                                .isSharedAlarmEnabled.value
+                                            ? persistence.baseRingOn
+                                            : persistence.ringOn,
                                       );
                                       controller.syncUserOffsetDetails(
                                         persistence.effectiveDateTime,
@@ -1120,16 +1123,24 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                             .customRingtoneName.value,
                                         activityMonitor: controller
                                             .isActivityMonitorenabled.value,
-                                        alarmDate: persistence.date
-                                            .toString()
-                                            .substring(0, 11),
+                                        alarmDate: (controller
+                                                    .isSharedAlarmEnabled.value &&
+                                                !persistence.baseRingOn)
+                                            ? persistence.baseDate
+                                                .toString()
+                                                .substring(0, 11)
+                                            : persistence.date
+                                                .toString()
+                                                .substring(0, 11),
                                         mainAlarmDate: controller
                                                 .isSharedAlarmEnabled.value
-                                            ? DateTime(
-                                                persistence.baseDateTime.year,
-                                                persistence.baseDateTime.month,
-                                                persistence.baseDateTime.day,
-                                              ).toString().substring(0, 11)
+                                            ? persistence.baseDate
+                                                .toString()
+                                                .substring(0, 11)
+                                            : null,
+                                        mainRingOn: controller
+                                                .isSharedAlarmEnabled.value
+                                            ? persistence.baseRingOn
                                             : null,
                                         profile: controller.homeController
                                             .selectedProfile.value,
@@ -1139,7 +1150,10 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                         guardian: controller
                                             .contactTextEditingController.text,
                                         isCall: controller.isCall.value,
-                                        ringOn: persistence.ringOn,
+                                        ringOn: controller
+                                                .isSharedAlarmEnabled.value
+                                            ? persistence.baseRingOn
+                                            : persistence.ringOn,
                                         isSunriseEnabled:
                                             controller.isSunriseEnabled.value,
                                         sunriseDuration:

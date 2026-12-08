@@ -706,6 +706,8 @@ class TimezoneUtils {
   /// when an offset shifts across midnight or into/out of the pending window.
   static ({
     DateTime baseDateTime,
+    DateTime baseDate,
+    bool baseRingOn,
     DateTime effectiveDateTime,
     DateTime date,
     bool ringOn,
@@ -756,6 +758,8 @@ class TimezoneUtils {
     if (!applyOffset || offsetDuration == 0) {
       return (
         baseDateTime: baseOnDate,
+        baseDate: base.date,
+        baseRingOn: base.ringOn,
         effectiveDateTime: baseOnDate,
         date: base.date,
         ringOn: base.ringOn,
@@ -775,6 +779,8 @@ class TimezoneUtils {
         (explicitDateIntent && !offsetDateTime.isBefore(nowMinute));
     return (
       baseDateTime: baseOnDate,
+      baseDate: base.date,
+      baseRingOn: base.ringOn,
       effectiveDateTime: offsetDateTime,
       date: offsetDateOnly,
       ringOn: resolvedRingOn,
@@ -789,6 +795,7 @@ class TimezoneUtils {
     required DateTime? storedAlarmDate,
     required TimeOfDay storedAlarmTime,
     TimeOfDay? storedMainAlarmTime,
+    DateTime? storedMainAlarmDate,
     required bool isSharedAlarmEnabled,
     required int offsetDuration,
     required bool isOffsetBefore,
@@ -825,8 +832,6 @@ class TimezoneUtils {
       storedAlarmTime.hour,
       storedAlarmTime.minute,
     );
-    final hasPendingStoredOverride = localDateOnly.isAfter(todayOnly) ||
-        (storedRingOn && !storedEffectiveLocal.isBefore(nowMinute));
 
     DateTime baseLocalDateTime;
     if (isSharedAlarmEnabled) {
@@ -839,20 +844,34 @@ class TimezoneUtils {
                 unoffset.minute == storedMainAlarmTime.minute)) {
           baseLocalDateTime = unoffset;
         } else {
+          final fallbackMainDate = storedMainAlarmDate != null
+              ? DateTime(
+                  storedMainAlarmDate.year,
+                  storedMainAlarmDate.month,
+                  storedMainAlarmDate.day,
+                )
+              : localDateOnly;
           baseLocalDateTime = DateTime(
-            localDateOnly.year,
-            localDateOnly.month,
-            localDateOnly.day,
+            fallbackMainDate.year,
+            fallbackMainDate.month,
+            fallbackMainDate.day,
             storedMainAlarmTime.hour,
             storedMainAlarmTime.minute,
           );
         }
       } else {
         final mainTime = storedMainAlarmTime ?? storedAlarmTime;
+        final fallbackMainDate = storedMainAlarmDate != null
+            ? DateTime(
+                storedMainAlarmDate.year,
+                storedMainAlarmDate.month,
+                storedMainAlarmDate.day,
+              )
+            : localDateOnly;
         baseLocalDateTime = DateTime(
-          localDateOnly.year,
-          localDateOnly.month,
-          localDateOnly.day,
+          fallbackMainDate.year,
+          fallbackMainDate.month,
+          fallbackMainDate.day,
           mainTime.hour,
           mainTime.minute,
         );
@@ -866,6 +885,18 @@ class TimezoneUtils {
       baseLocalDateTime.month,
       baseLocalDateTime.day,
     );
+    final effectiveMainDateOnly = storedMainAlarmDate != null
+        ? DateTime(
+            storedMainAlarmDate.year,
+            storedMainAlarmDate.month,
+            storedMainAlarmDate.day,
+          )
+        : baseDateOnly;
+    final hasPendingStoredOverride = isSharedAlarmEnabled
+        ? (effectiveMainDateOnly.isAfter(todayOnly) ||
+            (storedRingOn && !storedEffectiveLocal.isBefore(nowMinute)))
+        : (localDateOnly.isAfter(todayOnly) ||
+            (storedRingOn && !storedEffectiveLocal.isBefore(nowMinute)));
     final restoredLocalDate =
         (storedAlarmDate == null && baseDateOnly.isBefore(todayOnly))
             ? todayOnly

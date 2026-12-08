@@ -116,7 +116,7 @@ class NotificationsController extends GetxController {
       final homeController = Get.find<HomeController>();
       
       // Schedule the alarm via native code
-      await homeController.alarmChannel.invokeMethod(
+      final rawOutcome = await homeController.alarmChannel.invokeMethod<dynamic>(
         'scheduleAlarm',
         HomeController.buildNativeScheduleArguments(
           alarm,
@@ -125,6 +125,10 @@ class NotificationsController extends GetxController {
           scheduledTriggerAtMs: nextOccurrence.millisecondsSinceEpoch,
         ),
       );
+      final outcome = HomeController.parseScheduleAlarmOutcome(rawOutcome);
+      if (!outcome.isArmed) {
+        throw StateError('Failed to schedule accepted shared alarm ($rawOutcome)');
+      }
       
       // Update the home controller's shared alarm cache
       await homeController.updateSharedAlarmCache(

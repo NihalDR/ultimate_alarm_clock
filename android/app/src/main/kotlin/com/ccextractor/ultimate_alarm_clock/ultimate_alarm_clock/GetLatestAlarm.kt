@@ -342,43 +342,68 @@ fun getDaysFromCurrentDate(dateString: String): Long {
 }
 
 
+private data class ActiveSharedCacheSnapshot(
+    val hasSharedAlarm: Boolean,
+    val sharedAlarmTime: String?,
+    val sharedAlarmId: String?,
+    val isActivityEnabled: Int,
+    val isLocationEnabled: Int,
+    val location: String,
+    val locationConditionType: Int,
+    val isWeatherEnabled: Int,
+    val weatherTypes: String,
+    val weatherConditionType: Int
+)
+
 fun checkActiveSharedAlarm(context: Context): Map<String, Any>? {
 
     val sharedPreferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-    
 
-    val hasSharedAlarm = sharedPreferences.getBoolean("flutter.has_active_shared_alarm", false)
-    
-    if (!hasSharedAlarm) {
+    val snapshot = synchronized(AlarmUtils.sharedCacheLock) {
+        ActiveSharedCacheSnapshot(
+            hasSharedAlarm = sharedPreferences.getBoolean("flutter.has_active_shared_alarm", false),
+            sharedAlarmTime = sharedPreferences.getString("flutter.shared_alarm_time", null),
+            sharedAlarmId = sharedPreferences.getString("flutter.shared_alarm_id", null),
+            isActivityEnabled = sharedPreferences.getInt("flutter.shared_alarm_activity", 0),
+            isLocationEnabled = sharedPreferences.getInt("flutter.shared_alarm_location", 0),
+            location = sharedPreferences.getString("flutter.shared_alarm_location_data", "0.0,0.0")
+                ?: "0.0,0.0",
+            locationConditionType = sharedPreferences.getInt("flutter.shared_alarm_location_condition", 2),
+            isWeatherEnabled = sharedPreferences.getInt("flutter.shared_alarm_weather", 0),
+            weatherTypes = sharedPreferences.getString("flutter.shared_alarm_weather_types", "[]")
+                ?: "[]",
+            weatherConditionType = sharedPreferences.getInt("flutter.shared_alarm_weather_condition", 2)
+        )
+    }
+
+    if (!snapshot.hasSharedAlarm) {
         Log.d("SharedAlarm", "No active shared alarm found in preferences")
         return null
     }
-    
 
-    val sharedAlarmTime = sharedPreferences.getString("flutter.shared_alarm_time", null)
-    val sharedAlarmId = sharedPreferences.getString("flutter.shared_alarm_id", null)
-    
+    val sharedAlarmTime = snapshot.sharedAlarmTime
+    val sharedAlarmId = snapshot.sharedAlarmId
     if (sharedAlarmTime == null || sharedAlarmId == null) {
         Log.d("SharedAlarm", "Missing required shared alarm data: time=$sharedAlarmTime, id=$sharedAlarmId")
         return null
     }
-    
+
     Log.d("SharedAlarm", "Found shared alarm with ID=$sharedAlarmId, time=$sharedAlarmTime")
-    
-    val isActivityEnabled = sharedPreferences.getInt("flutter.shared_alarm_activity", 0)
-    val isLocationEnabled = sharedPreferences.getInt("flutter.shared_alarm_location", 0)
-    val location = sharedPreferences.getString("flutter.shared_alarm_location_data", "0.0,0.0") ?: "0.0,0.0"
-    val locationConditionType = sharedPreferences.getInt("flutter.shared_alarm_location_condition", 2)
-    val isWeatherEnabled = sharedPreferences.getInt("flutter.shared_alarm_weather", 0)
-    val weatherTypes = sharedPreferences.getString("flutter.shared_alarm_weather_types", "[]") ?: "[]"
-    val weatherConditionType = sharedPreferences.getInt("flutter.shared_alarm_weather_condition", 2)
-    
+
+    val isActivityEnabled = snapshot.isActivityEnabled
+    val isLocationEnabled = snapshot.isLocationEnabled
+    val location = snapshot.location
+    val locationConditionType = snapshot.locationConditionType
+    val isWeatherEnabled = snapshot.isWeatherEnabled
+    val weatherTypes = snapshot.weatherTypes
+    val weatherConditionType = snapshot.weatherConditionType
 
     val schedule = AlarmUtils.resolveSharedAlarmSchedule(
         context = context,
         sharedPreferences = sharedPreferences,
         sharedAlarmId = sharedAlarmId,
-        fallbackAlarmTime = sharedAlarmTime
+        fallbackAlarmTime = sharedAlarmTime,
+        persistTriggerUpdate = false
     )
     val timeToAlarm = schedule.intervalToAlarm
 

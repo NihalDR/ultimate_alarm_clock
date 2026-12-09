@@ -4,7 +4,6 @@ import 'package:cloud_firestore/cloud_firestore.dart' as firestore;
 
 import 'package:isar/isar.dart';
 import 'package:ultimate_alarm_clock/app/data/models/user_model.dart';
-import 'package:ultimate_alarm_clock/app/utils/utils.dart';
 
 part 'alarm_model.g.dart';
 
@@ -139,64 +138,58 @@ class AlarmModel {
     required firestore.DocumentSnapshot documentSnapshot,
     required UserModel? user,
   }) {
-    final data = Map<String, dynamic>.from(
-      documentSnapshot.data() as Map<String, dynamic>,
-    );
+    final rawData = documentSnapshot.data();
+    final data = rawData is Map
+        ? Map<String, dynamic>.from(rawData)
+        : <String, dynamic>{};
 
     // Making sure the alarms work with the offsets
-    isSharedAlarmEnabled = documentSnapshot['isSharedAlarmEnabled'];
-    
-    
-    final offsetDetailsRaw = documentSnapshot['offsetDetails'];
-    if (offsetDetailsRaw is Map) {
-    
-      final offsetDetailsMap = Map<String, dynamic>.from(offsetDetailsRaw);
-    
-      offsetDetails = offsetDetailsMap.entries.map((entry) {
-        final data = Map<String, dynamic>.from(entry.value);
-        data['userId'] = entry.key;
-        return data;
-      }).toList();
-    } else if (offsetDetailsRaw is List) {
-      
-      offsetDetails = (offsetDetailsRaw as List<dynamic>)
-    .map((item) => item as Map<String, dynamic>)
-    .toList();
-    } else {
-      offsetDetails = null;
-    }
+    isSharedAlarmEnabled = _asBool(data['isSharedAlarmEnabled'], false);
+    offsetDetails = _asOffsetDetailsList(data['offsetDetails']);
 
-    if (isSharedAlarmEnabled && user != null && offsetDetails?[user.id] != null) {
-      mainAlarmTime = _asString(data['alarmTime'], '00:00');
-      // Using offsetted time only if it is enabled
-      final userOffset = _asMap(offsetDetails?[user.id]);
-      final offsetDuration = _asInt(userOffset?['offsetDuration'], 0);
-      final offsettedTime = _asString(
-        userOffset?['offsettedTime'],
-        _asString(data['alarmTime'], '00:00'),
+    if (isSharedAlarmEnabled && user != null) {
+      final baseAlarmTime = _nonEmptyAlarmTime(data['alarmTime']);
+      mainAlarmTime = _asString(data['mainAlarmTime'], baseAlarmTime);
+      alarmTime = baseAlarmTime;
+      minutesSinceMidnight = _safeMinutesSinceMidnight(
+        data['minutesSinceMidnight'],
+        baseAlarmTime,
       );
 
-if (offsetDetails != null) {
-  final userOffset = offsetDetails!
-      .where((entry) => entry['userId'] == user.id)
-      .toList();
+      if (offsetDetails != null) {
+        final matchingOffsets = offsetDetails!
+            .where((entry) => entry['userId'] == user.id)
+            .toList();
 
-  if (userOffset.isNotEmpty) {
-    final data = userOffset.first;
+        if (matchingOffsets.isNotEmpty) {
+          final userOffset = matchingOffsets.first;
+          final offsetDuration = _asInt(userOffset['offsetDuration'], 0);
+          final offsettedTime = _asString(
+            userOffset['offsettedTime'],
+            baseAlarmTime,
+          );
+          final effectiveTime = _nonEmptyAlarmTime(
+            offsetDuration != 0 ? offsettedTime : baseAlarmTime,
+          );
 
-    alarmTime = (data['offsetDuration'] != 0)
-        ? data['offsettedTime']
-        : documentSnapshot['alarmTime'];
-
-    minutesSinceMidnight = Utils.timeOfDayToInt(
-      Utils.stringToTimeOfDay(data['offsettedTime']),
-    );
-  }
-}
+          alarmTime = effectiveTime;
+          minutesSinceMidnight = _safeMinutesSinceMidnight(
+            null,
+            effectiveTime,
+          );
+        }
+      }
     } else {
-      alarmTime = _asString(data['alarmTime'], '00:00');
-      minutesSinceMidnight = _asInt(data['minutesSinceMidnight'], 0);
+      alarmTime = _nonEmptyAlarmTime(data['alarmTime']);
+      minutesSinceMidnight = _safeMinutesSinceMidnight(
+        data['minutesSinceMidnight'],
+        alarmTime,
+      );
+      mainAlarmTime = data['mainAlarmTime'] != null
+          ? _asString(data['mainAlarmTime'], alarmTime)
+          : null;
     }
+
     snoozeDuration = _asInt(data['snoozeDuration'], 0);
     maxSnoozeCount = _asInt(data['maxSnoozeCount'], 3);
     gradient = _asInt(data['gradient'], 0);
@@ -215,26 +208,26 @@ if (offsetDetails != null) {
     isActivityEnabled = _asBool(data['isActivityEnabled'], false);
     activityInterval = _asInt(data['activityInterval'], 0);
 
-    isLocationEnabled = documentSnapshot['isLocationEnabled'];
-    locationConditionType = documentSnapshot['locationConditionType'] ?? 2; 
-    isWeatherEnabled = documentSnapshot['isWeatherEnabled'];
-    weatherConditionType = documentSnapshot['weatherConditionType'] ?? 2; 
-    activityConditionType = documentSnapshot['activityConditionType'] ?? 2; 
-    weatherTypes = List<int>.from(documentSnapshot['weatherTypes']);
-    location = documentSnapshot['location'];
-    isMathsEnabled = documentSnapshot['isMathsEnabled'];
-    mathsDifficulty = documentSnapshot['mathsDifficulty'];
-    numMathsQuestions = documentSnapshot['numMathsQuestions'];
-    isQrEnabled = documentSnapshot['isQrEnabled'];
-    qrValue = documentSnapshot['qrValue'];
-    isShakeEnabled = documentSnapshot['isShakeEnabled'];
-    shakeTimes = documentSnapshot['shakeTimes'];
-    isPedometerEnabled = documentSnapshot['isPedometerEnabled'];
-    numberOfSteps = documentSnapshot['numberOfSteps'];
-    ringtoneName = documentSnapshot['ringtoneName'];
-    note = documentSnapshot['note'];
-    deleteAfterGoesOff = documentSnapshot['deleteAfterGoesOff'];
-    showMotivationalQuote = documentSnapshot['showMotivationalQuote'];
+    isLocationEnabled = _asBool(data['isLocationEnabled'], false);
+    locationConditionType = _asInt(data['locationConditionType'], 2);
+    isWeatherEnabled = _asBool(data['isWeatherEnabled'], false);
+    weatherConditionType = _asInt(data['weatherConditionType'], 2);
+    activityConditionType = _asInt(data['activityConditionType'], 2);
+    weatherTypes = _asIntList(data['weatherTypes']);
+    location = _asString(data['location'], '');
+    isMathsEnabled = _asBool(data['isMathsEnabled'], false);
+    mathsDifficulty = _asInt(data['mathsDifficulty'], 0);
+    numMathsQuestions = _asInt(data['numMathsQuestions'], 0);
+    isQrEnabled = _asBool(data['isQrEnabled'], false);
+    qrValue = _asString(data['qrValue'], '');
+    isShakeEnabled = _asBool(data['isShakeEnabled'], false);
+    shakeTimes = _asInt(data['shakeTimes'], 0);
+    isPedometerEnabled = _asBool(data['isPedometerEnabled'], false);
+    numberOfSteps = _asInt(data['numberOfSteps'], 0);
+    ringtoneName = _asString(data['ringtoneName'], 'Digital Alarm 1');
+    note = _asString(data['note'], '');
+    deleteAfterGoesOff = _asBool(data['deleteAfterGoesOff'], false);
+    showMotivationalQuote = _asBool(data['showMotivationalQuote'], false);
 
     volMax = _asDouble(data['volMax'], 1.0);
     volMin = _asDouble(data['volMin'], 0.0);
@@ -243,21 +236,20 @@ if (offsetDetails != null) {
     alarmDate = _asString(data['alarmDate'], '');
     profile = _asString(data['profile'], 'Default');
 
-    isGuardian = documentSnapshot['isGuardian'];
-    guardianTimer = documentSnapshot['guardianTimer'];
-    guardian = documentSnapshot['guardian'];
-    isCall = documentSnapshot['isCall'];
-    ringOn = documentSnapshot['ringOn'];
-    isSunriseEnabled = documentSnapshot['isSunriseEnabled'] ?? false;
-    sunriseDuration = documentSnapshot['sunriseDuration'] ?? 30;
-    sunriseIntensity = documentSnapshot['sunriseIntensity'] ?? 1.0;
-    sunriseColorScheme = documentSnapshot['sunriseColorScheme'] ?? 0;
-    timezoneId = documentSnapshot['timezoneId'] ?? '';
-    isTimezoneEnabled = documentSnapshot['isTimezoneEnabled'] ?? false;
-    targetTimezoneOffset = documentSnapshot['targetTimezoneOffset'] ?? 0;
-    // Handle smartControlCombinationType field safely
-    final data = documentSnapshot.data() as Map<String, dynamic>?;
-    smartControlCombinationType = data?['smartControlCombinationType'] ?? 0;
+    isGuardian = _asBool(data['isGuardian'], false);
+    guardianTimer = _asInt(data['guardianTimer'], 0);
+    guardian = _asString(data['guardian'], '');
+    isCall = _asBool(data['isCall'], false);
+    ringOn = _asBool(data['ringOn'], false);
+    isSunriseEnabled = _asBool(data['isSunriseEnabled'], false);
+    sunriseDuration = _asInt(data['sunriseDuration'], 30);
+    sunriseIntensity = _asDouble(data['sunriseIntensity'], 1.0);
+    sunriseColorScheme = _asInt(data['sunriseColorScheme'], 0);
+    timezoneId = _asString(data['timezoneId'], '');
+    isTimezoneEnabled = _asBool(data['isTimezoneEnabled'], false);
+    targetTimezoneOffset = _asInt(data['targetTimezoneOffset'], 0);
+    smartControlCombinationType =
+        _asInt(data['smartControlCombinationType'], 0);
   }
 
   AlarmModel fromMapSQFlite(Map<String, dynamic> map) {
@@ -390,15 +382,24 @@ if (offsetDetails != null) {
   }
 
   AlarmModel.fromMap(Map<String, dynamic> alarmData) {
+    final data = Map<String, dynamic>.from(alarmData);
     // Making sure the alarms work with the offsets
-    mainAlarmTime = alarmData['alarmTime'];
-    snoozeDuration = alarmData['snoozeDuration'];
-    maxSnoozeCount = alarmData['maxSnoozeCount'] ?? 3;
-    gradient = alarmData['gradient'];
-    isSharedAlarmEnabled = alarmData['isSharedAlarmEnabled'];
-    minutesSinceMidnight = alarmData['minutesSinceMidnight'];
-    alarmTime = alarmData['alarmTime'];
-    firestoreId = alarmData['firestoreId'];
+    snoozeDuration = _asInt(data['snoozeDuration'], 0);
+    maxSnoozeCount = _asInt(data['maxSnoozeCount'], 3);
+    gradient = _asInt(data['gradient'], 0);
+    isSharedAlarmEnabled = _asBool(data['isSharedAlarmEnabled'], false);
+    alarmTime = _nonEmptyAlarmTime(data['alarmTime']);
+    minutesSinceMidnight = _safeMinutesSinceMidnight(
+      data['minutesSinceMidnight'],
+      alarmTime,
+    );
+    mainAlarmTime = data['mainAlarmTime'] != null
+        ? _asString(data['mainAlarmTime'], alarmTime)
+        : (isSharedAlarmEnabled ? alarmTime : null);
+    offsetDetails = _asOffsetDetailsList(data['offsetDetails']);
+    firestoreId = data['firestoreId'] is String
+        ? data['firestoreId'] as String
+        : null;
     alarmID = _asString(data['alarmID'], '');
     sharedUserIds = _asStringList(data['sharedUserIds']);
     lastEditedUserId = _asString(data['lastEditedUserId'], '');
@@ -411,13 +412,13 @@ if (offsetDetails != null) {
     isActivityEnabled = _asBool(data['isActivityEnabled'], false);
     activityInterval = _asInt(data['activityInterval'], 0);
 
-    isLocationEnabled = alarmData['isLocationEnabled'];
-    locationConditionType = alarmData['locationConditionType'] ?? 2; 
-    isWeatherEnabled = alarmData['isWeatherEnabled'];
-    weatherConditionType = alarmData['weatherConditionType'] ?? 2; 
-    activityConditionType = alarmData['activityConditionType'] ?? 2; 
-    weatherTypes = List<int>.from(alarmData['weatherTypes']);
-    location = alarmData['location'];
+    isLocationEnabled = _asBool(data['isLocationEnabled'], false);
+    locationConditionType = _asInt(data['locationConditionType'], 2);
+    isWeatherEnabled = _asBool(data['isWeatherEnabled'], false);
+    weatherConditionType = _asInt(data['weatherConditionType'], 2);
+    activityConditionType = _asInt(data['activityConditionType'], 2);
+    weatherTypes = _asIntList(data['weatherTypes']);
+    location = _asString(data['location'], '');
 
     isMathsEnabled = _asBool(data['isMathsEnabled'], false);
     mathsDifficulty = _asInt(data['mathsDifficulty'], 0);
@@ -442,19 +443,20 @@ if (offsetDetails != null) {
     alarmDate = _asString(data['alarmDate'], '');
     profile = _asString(data['profile'], 'Default');
 
-    isGuardian = alarmData['isGuardian'];
-    guardianTimer = alarmData['guardianTimer'];
-    guardian = alarmData['guardian'];
-    isCall = alarmData['isCall'];
-    ringOn = alarmData['ringOn'];
-    isSunriseEnabled = alarmData['isSunriseEnabled'] ?? false;
-    sunriseDuration = alarmData['sunriseDuration'] ?? 30;
-    sunriseIntensity = alarmData['sunriseIntensity'] ?? 1.0;
-    sunriseColorScheme = alarmData['sunriseColorScheme'] ?? 0;
-    timezoneId = alarmData['timezoneId'] ?? '';
-    isTimezoneEnabled = alarmData['isTimezoneEnabled'] ?? false;
-    targetTimezoneOffset = alarmData['targetTimezoneOffset'] ?? 0;
-    smartControlCombinationType = alarmData['smartControlCombinationType'] ?? 0;
+    isGuardian = _asBool(data['isGuardian'], false);
+    guardianTimer = _asInt(data['guardianTimer'], 0);
+    guardian = _asString(data['guardian'], '');
+    isCall = _asBool(data['isCall'], false);
+    ringOn = _asBool(data['ringOn'], false);
+    isSunriseEnabled = _asBool(data['isSunriseEnabled'], false);
+    sunriseDuration = _asInt(data['sunriseDuration'], 30);
+    sunriseIntensity = _asDouble(data['sunriseIntensity'], 1.0);
+    sunriseColorScheme = _asInt(data['sunriseColorScheme'], 0);
+    timezoneId = _asString(data['timezoneId'], '');
+    isTimezoneEnabled = _asBool(data['isTimezoneEnabled'], false);
+    targetTimezoneOffset = _asInt(data['targetTimezoneOffset'], 0);
+    smartControlCombinationType =
+        _asInt(data['smartControlCombinationType'], 0);
   }
 
   AlarmModel.fromJson(String alarmData, UserModel? user)
@@ -571,6 +573,30 @@ if (offsetDetails != null) {
     return fallback;
   }
 
+  static String _nonEmptyAlarmTime(dynamic value) {
+    final candidate = _asString(value, '00:00').trim();
+    return candidate.isEmpty ? '00:00' : candidate;
+  }
+
+  static int _safeMinutesSinceMidnight(dynamic value, String alarmTime) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    final parts = alarmTime.split(':');
+    if (parts.length == 2) {
+      final hour = int.tryParse(parts[0].trim());
+      final minute = int.tryParse(parts[1].trim());
+      if (hour != null &&
+          minute != null &&
+          hour >= 0 &&
+          hour < 24 &&
+          minute >= 0 &&
+          minute < 60) {
+        return hour * 60 + minute;
+      }
+    }
+    return 0;
+  }
+
   static List<String> _asStringList(dynamic value) {
     if (value is List) {
       return value.whereType<String>().toList();
@@ -595,9 +621,22 @@ if (offsetDetails != null) {
     return [];
   }
 
-  static Map<String, dynamic>? _asMap(dynamic value) {
+  static List<Map>? _asOffsetDetailsList(dynamic value) {
     if (value is Map) {
-      return Map<String, dynamic>.from(value);
+      final offsetDetailsMap = Map<String, dynamic>.from(value);
+      return offsetDetailsMap.entries
+          .where((entry) => entry.value is Map)
+          .map((entry) {
+        final offsetEntry = Map<String, dynamic>.from(entry.value as Map);
+        offsetEntry['userId'] = entry.key;
+        return offsetEntry;
+      }).toList();
+    }
+    if (value is List) {
+      return value
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
     }
     return null;
   }

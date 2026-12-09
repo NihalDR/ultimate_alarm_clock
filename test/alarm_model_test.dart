@@ -1,0 +1,109 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ultimate_alarm_clock/app/data/models/alarm_model.dart';
+
+void main() {
+  group('AlarmModel serialization and coercion', () {
+    test('fromMap handles partial maps with safe defaults', () {
+      final alarm = AlarmModel.fromMap({
+        'alarmTime': '07:30',
+        'minutesSinceMidnight': 450,
+        'days': [true, false, true, false, false, false, false],
+      });
+
+      expect(alarm.alarmTime, '07:30');
+      expect(alarm.minutesSinceMidnight, 450);
+      expect(
+        alarm.days,
+        [true, false, true, false, false, false, false],
+      );
+      expect(alarm.isEnabled, isTrue);
+      expect(alarm.isSharedAlarmEnabled, isFalse);
+      expect(alarm.mainAlarmTime, isNull);
+      expect(alarm.maxSnoozeCount, 3);
+      expect(alarm.volMin, 0.0);
+      expect(alarm.volMax, 1.0);
+      expect(alarm.sunriseDuration, 30);
+      expect(alarm.smartControlCombinationType, 0);
+    });
+
+    test(
+      'fromMap derives minutesSinceMidnight from alarmTime when omitted',
+      () {
+      final alarm = AlarmModel.fromMap({
+        'alarmTime': '07:45',
+      });
+      final emptyTime = AlarmModel.fromMap({
+        'alarmTime': '',
+      });
+
+      expect(alarm.alarmTime, '07:45');
+      expect(alarm.minutesSinceMidnight, 465);
+      expect(emptyTime.alarmTime, '00:00');
+      expect(emptyTime.minutesSinceMidnight, 0);
+    });
+
+    test('fromMap converts map-based offsetDetails into list format', () {
+      final alarm = AlarmModel.fromMap({
+        'alarmTime': '08:00',
+        'minutesSinceMidnight': 480,
+        'isSharedAlarmEnabled': true,
+        'offsetDetails': {
+          'user-1': {
+            'offsetDuration': 15,
+            'offsettedTime': '08:15',
+            'isOffsetBefore': false,
+          },
+        },
+      });
+
+      expect(alarm.isSharedAlarmEnabled, isTrue);
+      expect(alarm.mainAlarmTime, '08:00');
+      expect(alarm.offsetDetails, isNotNull);
+      expect(alarm.offsetDetails, hasLength(1));
+      expect(alarm.offsetDetails!.first['userId'], 'user-1');
+      expect(alarm.offsetDetails!.first['offsetDuration'], 15);
+      expect(alarm.offsetDetails!.first['offsettedTime'], '08:15');
+    });
+
+    test('toJson and fromJson round-trip shared and custom fields', () {
+      final original = AlarmModel.fromMap({
+        'firestoreId': 'doc-42',
+        'alarmID': 'alarm-42',
+        'alarmTime': '06:45',
+        'mainAlarmTime': '06:30',
+        'minutesSinceMidnight': 405,
+        'days': [true, true, true, true, true, false, false],
+        'isSharedAlarmEnabled': true,
+        'offsetDetails': [
+          {
+            'userId': 'user-42',
+            'offsetDuration': 15,
+            'offsettedTime': '06:45',
+            'isOffsetBefore': false,
+          },
+        ],
+        'smartControlCombinationType': 1,
+        'isSunriseEnabled': true,
+        'sunriseDuration': 20,
+      });
+
+      final json = AlarmModel.toJson(original);
+      final decoded = AlarmModel.fromJson(json, null);
+
+      expect(decoded.firestoreId, 'doc-42');
+      expect(decoded.alarmID, 'alarm-42');
+      expect(decoded.alarmTime, '06:45');
+      expect(decoded.mainAlarmTime, '06:30');
+      expect(decoded.minutesSinceMidnight, 405);
+      expect(
+        decoded.days,
+        [true, true, true, true, true, false, false],
+      );
+      expect(decoded.isSharedAlarmEnabled, isTrue);
+      expect(decoded.offsetDetails?.first['userId'], 'user-42');
+      expect(decoded.smartControlCombinationType, 1);
+      expect(decoded.isSunriseEnabled, isTrue);
+      expect(decoded.sunriseDuration, 20);
+    });
+  });
+}

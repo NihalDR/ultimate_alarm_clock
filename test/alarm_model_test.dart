@@ -52,6 +52,9 @@ void main() {
       final alarmWithSeconds = AlarmModel.fromMap({
         'alarmTime': '07:45:30',
       });
+      final invalidSeconds = AlarmModel.fromMap({
+        'alarmTime': '07:45:99',
+      });
       final emptyTime = AlarmModel.fromMap({
         'alarmTime': '',
       });
@@ -59,6 +62,7 @@ void main() {
       expect(alarm.alarmTime, '07:45');
       expect(alarm.minutesSinceMidnight, 465);
       expect(alarmWithSeconds.minutesSinceMidnight, 465);
+      expect(invalidSeconds.minutesSinceMidnight, 0);
       expect(emptyTime.alarmTime, '00:00');
       expect(emptyTime.minutesSinceMidnight, 0);
     });

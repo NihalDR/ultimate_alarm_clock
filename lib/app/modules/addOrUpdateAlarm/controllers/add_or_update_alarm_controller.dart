@@ -138,6 +138,7 @@ class AddOrUpdateAlarmController extends GetxController {
   final isTimePicker = false.obs;
   final isAM = true.obs;
   int? _previousDisplayHour;
+  bool _isSelectedTimeInTargetTimezone = true;
 
   Future<List<UserModel?>> fetchUserDetailsForSharedUsers() async {
     List<UserModel?> userDetails = [];
@@ -279,6 +280,7 @@ class AddOrUpdateAlarmController extends GetxController {
     if (!enabled) {
       selectedTimezoneId.value = deviceTimezoneId.value;
       targetTimezoneOffset.value = 0;
+      _isSelectedTimeInTargetTimezone = false;
     } else {
       updateTimezoneOffset();
       if (selectedTimezoneId.value.isNotEmpty) {
@@ -354,6 +356,7 @@ class AddOrUpdateAlarmController extends GetxController {
         targetHour,
         targetMinute,
       );
+      _isSelectedTimeInTargetTimezone = true;
       
       // Update the time picker display
       hours.value = targetHour;
@@ -384,7 +387,9 @@ class AddOrUpdateAlarmController extends GetxController {
     final DateTime effectiveTime;
     if (time != null) {
       effectiveTime = time;
-    } else if (isTimezoneEnabled.value && selectedTimezoneId.value.isNotEmpty) {
+    } else if (_isSelectedTimeInTargetTimezone &&
+        isTimezoneEnabled.value &&
+        selectedTimezoneId.value.isNotEmpty) {
       effectiveTime = getTimezoneAwareAlarmTime();
     } else {
       effectiveTime = selectedTime.value;
@@ -399,11 +404,7 @@ class AddOrUpdateAlarmController extends GetxController {
   }
 
   void updateAlarmTimeForTimezone() {
-    _refreshTimeToAlarm(
-      time: (Get.arguments != null || homeController.isProfile.value)
-          ? selectedTime.value
-          : null,
-    );
+    _refreshTimeToAlarm();
   }
 
   String getFormattedTimezoneTime() {
@@ -433,7 +434,9 @@ class AddOrUpdateAlarmController extends GetxController {
   }
 
   DateTime getTimezoneAwareAlarmTime() {
-    if (!isTimezoneEnabled.value || selectedTimezoneId.value.isEmpty) {
+    if (!_isSelectedTimeInTargetTimezone ||
+        !isTimezoneEnabled.value ||
+        selectedTimezoneId.value.isEmpty) {
       return selectedTime.value;
     }
 
@@ -1103,6 +1106,7 @@ class AddOrUpdateAlarmController extends GetxController {
     });
 
     if (Get.arguments != null || homeController.isProfile.value) {
+      _isSelectedTimeInTargetTimezone = false;
       final parsedAlarmDate = Utils.tryParseAlarmDate(
         alarmRecord.value.alarmDate,
       );
@@ -1299,11 +1303,7 @@ class AddOrUpdateAlarmController extends GetxController {
       }
     }
 
-    _refreshTimeToAlarm(
-      time: (Get.arguments != null || homeController.isProfile.value)
-          ? selectedTime.value
-          : null,
-    );
+    _refreshTimeToAlarm();
 
     // store initial values of the variables
     initialValues.addAll({
@@ -1356,11 +1356,7 @@ class AddOrUpdateAlarmController extends GetxController {
     // Updating UI to show time to alarm
     selectedTime.listen((time) {
       debugPrint('CHANGED CHANGED CHANGED CHANGED');
-      _refreshTimeToAlarm(
-      time: (Get.arguments != null || homeController.isProfile.value)
-          ? selectedTime.value
-          : null,
-    );
+      _refreshTimeToAlarm();
       _compareAndSetChange('selectedTime', time);
     });
 
@@ -1371,21 +1367,13 @@ class AddOrUpdateAlarmController extends GetxController {
     });
 
     isFutureDate.listen((_) {
-      _refreshTimeToAlarm(
-      time: (Get.arguments != null || homeController.isProfile.value)
-          ? selectedTime.value
-          : null,
-    );
+      _refreshTimeToAlarm();
     });
 
     //Updating UI to show repeated days
     repeatDays.listen((days) {
       daysRepeating.value = Utils.getRepeatDays(days);
-      _refreshTimeToAlarm(
-      time: (Get.arguments != null || homeController.isProfile.value)
-          ? selectedTime.value
-          : null,
-    );
+      _refreshTimeToAlarm();
       _compareAndSetChange('daysRepeating', daysRepeating.value);
     });
 

@@ -55,11 +55,11 @@ fun getLatestAlarm(db: SQLiteDatabase, wantNextAlarm: Boolean, profile: String,c
             val hasRepeatDays = alarm.days.contains('1')
             var handledByRingOn = false
 
-            if (alarm.ringOn == 1) {
+            if (alarm.ringOn == 1 || !hasRepeatDays) {
                 val dayfromToday = getDaysFromCurrentDate(alarm.alarmDate)
-                Log.d("LocalAlarm", "Checking ringOn alarm (ID=${alarm.alarmId}): time=${alarm.alarmTime}, date=${alarm.alarmDate}, daysFromToday=$dayfromToday")
+                Log.d("LocalAlarm", "Checking date-specific alarm (ID=${alarm.alarmId}): time=${alarm.alarmTime}, date=${alarm.alarmDate}, ringOn=${alarm.ringOn}, daysFromToday=$dayfromToday")
 
-                if (dayfromToday == 0L) {
+                if (dayfromToday == 0L && alarm.ringOn == 1) {
                     val timeDif = getTimeDifferenceInMillis(alarm.alarmTime)
                     if (timeDif > -1L) {
                         handledByRingOn = true
@@ -255,7 +255,9 @@ fun getDaysFromCurrentDate(dateString: String): Long {
         return -1L
     }
 
-    val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
+    val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
+        isLenient = false
+    }
     val receivedDate: Date = try {
         dateFormat.parse(trimmed)
     } catch (_: Exception) {

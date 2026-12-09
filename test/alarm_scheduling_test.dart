@@ -1152,14 +1152,22 @@ void main() {
           'less than 1 minute',
         );
 
-        // Cache coherence test using wall-clock time without nowOverride.
+        // Cache coherence and key differentiation on ringOn/alarmDate.
         Utils.clearTimeUntilAlarmCache();
         const futureTime = TimeOfDay(hour: 23, minute: 59);
         final days = List<bool>.filled(7, false);
+        final tomorrowDate = DateTime.now().add(const Duration(days: 2));
         final first = Utils.timeUntilAlarm(futureTime, days);
         final second = Utils.timeUntilAlarm(futureTime, days);
+        final futureDated = Utils.timeUntilAlarm(
+          futureTime,
+          days,
+          tomorrowDate,
+          true,
+        );
         expect(first, isNotEmpty);
         expect(second, first);
+        expect(futureDated, isNot(equals(first)));
       },
     );
   });

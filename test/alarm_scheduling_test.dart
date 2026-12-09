@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ultimate_alarm_clock/app/data/models/alarm_model.dart';
+import 'package:ultimate_alarm_clock/app/modules/addOrUpdateAlarm/controllers/add_or_update_alarm_controller.dart';
 import 'package:ultimate_alarm_clock/app/utils/utils.dart';
 
 AlarmModel _buildAlarm({
@@ -1245,6 +1246,50 @@ void main() {
           'passed-mon-only',
           'disabled-1015',
         ],
+      );
+    });
+  });
+
+  group('AddOrUpdateAlarmController.resolveInitialIsFutureDate', () {
+    test(
+      'does not promote stale future alarmDate on repeating alarms when '
+      'ringOn is false',
+      () {
+      expect(
+        AddOrUpdateAlarmController.resolveInitialIsFutureDate(
+          ringOn: false,
+          days: [true, false, false, false, false, false, false],
+          selectedDate: DateTime(2026, 12, 11),
+          now: monday1000,
+        ),
+        isFalse,
+      );
+      expect(
+        AddOrUpdateAlarmController.resolveInitialIsFutureDate(
+          ringOn: false,
+          days: List<bool>.filled(7, false),
+          selectedDate: DateTime(2026, 12, 11),
+          now: monday1000,
+        ),
+        isTrue,
+      );
+      expect(
+        AddOrUpdateAlarmController.resolveInitialIsFutureDate(
+          ringOn: true,
+          days: [true, false, false, false, false, false, false],
+          selectedDate: DateTime(2026, 12, 7),
+          now: monday1000,
+        ),
+        isTrue,
+      );
+      expect(
+        AddOrUpdateAlarmController.resolveInitialIsFutureDate(
+          ringOn: true,
+          days: [true, false, false, false, false, false, false],
+          selectedDate: DateTime(2026, 12, 6),
+          now: monday1000,
+        ),
+        isFalse,
       );
     });
   });

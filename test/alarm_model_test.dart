@@ -180,6 +180,8 @@ void main() {
       });
 
       final sqlMap = original.toSQFliteMap();
+      // SQLite encodes days in Sunday-first order (`Mon+Wed` -> `0101000`).
+      expect(sqlMap['days'], '0101000');
       final decoded = AlarmModel.fromMap({}).fromMapSQFlite(sqlMap);
 
       expect(decoded.alarmID, 'sql-7');

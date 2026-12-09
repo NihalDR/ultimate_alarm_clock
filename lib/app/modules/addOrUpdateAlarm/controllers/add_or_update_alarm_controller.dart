@@ -383,6 +383,27 @@ class AddOrUpdateAlarmController extends GetxController {
     }
   }
 
+  static bool resolveInitialIsFutureDate({
+    required bool ringOn,
+    required List<bool> days,
+    required DateTime selectedDate,
+    DateTime? now,
+  }) {
+    final current = now ?? DateTime.now();
+    final todayOnly = DateTime(current.year, current.month, current.day);
+    final selectedOnly = DateTime(
+      selectedDate.year,
+      selectedDate.month,
+      selectedDate.day,
+    );
+    final hasRepeatDays = days.any((day) => day);
+    if (!ringOn && hasRepeatDays) {
+      return false;
+    }
+    return selectedOnly.isAfter(todayOnly) ||
+        (ringOn && selectedOnly.isAtSameMomentAs(todayOnly));
+  }
+
   void _refreshTimeToAlarm({DateTime? time, DateTime? date}) {
     final DateTime effectiveTime;
     if (time != null) {
@@ -1111,16 +1132,11 @@ class AddOrUpdateAlarmController extends GetxController {
         alarmRecord.value.alarmDate,
       );
       selectedDate.value = parsedAlarmDate ?? DateTime.now();
-      final now = DateTime.now();
-      final todayOnly = DateTime(now.year, now.month, now.day);
-      final selectedOnly = DateTime(
-        selectedDate.value.year,
-        selectedDate.value.month,
-        selectedDate.value.day,
+      isFutureDate.value = resolveInitialIsFutureDate(
+        ringOn: alarmRecord.value.ringOn,
+        days: alarmRecord.value.days,
+        selectedDate: selectedDate.value,
       );
-      isFutureDate.value = selectedOnly.isAfter(todayOnly) ||
-          (alarmRecord.value.ringOn &&
-              selectedOnly.isAtSameMomentAs(todayOnly));
       isGuardian.value = alarmRecord.value.isGuardian;
       guardian.value = alarmRecord.value.guardian;
       guardianTimer.value = alarmRecord.value.guardianTimer;

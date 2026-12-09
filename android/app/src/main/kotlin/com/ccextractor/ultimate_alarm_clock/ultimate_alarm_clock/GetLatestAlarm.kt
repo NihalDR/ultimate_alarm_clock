@@ -15,16 +15,15 @@ import java.util.*
 import java.util.concurrent.TimeUnit
 
 
-fun getLatestAlarm(db: SQLiteDatabase, wantNextAlarm: Boolean, profile: String,context: Context): Map<String, Any>? {
+fun getLatestAlarm(
+    db: SQLiteDatabase,
+    @Suppress("UNUSED_PARAMETER") wantNextAlarm: Boolean,
+    profile: String,
+    context: Context
+): Map<String, Any>? {
     val now = Calendar.getInstance()
-    var nowInMinutes = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
-    var nowInSeconds = nowInMinutes * 60 + now.get(Calendar.SECOND)
-
-    if (wantNextAlarm) {
-        nowInMinutes++
-    }
-    val currentDay = Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1
-    val currentTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+    val currentDay = now.get(Calendar.DAY_OF_WEEK) - 1
+    val currentTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now.time)
     Log.d("LocalAlarm", "Current day: $currentDay, Current time: $currentTime")
 
     // Initialize DatabaseHelper
@@ -43,75 +42,30 @@ fun getLatestAlarm(db: SQLiteDatabase, wantNextAlarm: Boolean, profile: String,c
     return if (cursor.count > 0) {
         // Parse the cursor into an AlarmModel object
         cursor.moveToFirst()
-        var alarm = AlarmModel.fromCursor(cursor)
         var intervaltoAlarm = Long.MAX_VALUE
         var setAlarm: AlarmModel? = null
         do {
-            alarm = AlarmModel.fromCursor(cursor)
-            if (alarm.days.length != 7) {
+            val alarm = AlarmModel.fromCursor(cursor)
+            if (alarm.days.length != 7 || alarm.days.any { it != '0' && it != '1' }) {
                 Log.w("LocalAlarm", "Skipping alarm with malformed days field (ID=${alarm.alarmId}): ${alarm.days}")
                 continue
             }
-            val hasRepeatDays = alarm.days.contains('1')
-            var handledByRingOn = false
 
-            if (alarm.ringOn == 1 || !hasRepeatDays) {
-                val dayfromToday = getDaysFromCurrentDate(alarm.alarmDate)
-                Log.d("LocalAlarm", "Checking date-specific alarm (ID=${alarm.alarmId}): time=${alarm.alarmTime}, date=${alarm.alarmDate}, ringOn=${alarm.ringOn}, daysFromToday=$dayfromToday")
+            val candidateInterval = computeLocalAlarmIntervalMillis(
+                alarmTime = alarm.alarmTime,
+                days = alarm.days,
+                alarmDate = alarm.alarmDate,
+                ringOn = alarm.ringOn
+            )
+            Log.d(
+                "LocalAlarm",
+                "Checking alarm (ID=${alarm.alarmId}): time=${alarm.alarmTime}, days=${alarm.days}, date=${alarm.alarmDate}, ringOn=${alarm.ringOn}, interval=$candidateInterval"
+            )
 
-                if (dayfromToday == 0L && alarm.ringOn == 1) {
-                    val timeDif = getTimeDifferenceInMillis(alarm.alarmTime)
-                    if (timeDif > -1L) {
-                        handledByRingOn = true
-                        if (timeDif < intervaltoAlarm) {
-                            intervaltoAlarm = timeDif
-                            setAlarm = alarm
-                            Log.d("LocalAlarm", "Found better ringOn alarm for today: ID=${alarm.alarmId}, time=${alarm.alarmTime}")
-                        }
-                    }
-                } else if (dayfromToday >= 1L) {
-                    handledByRingOn = true
-                    val timeDif = getTimeDifferenceForDaysAhead(
-                        alarm.alarmTime,
-                        dayfromToday.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                    )
-                    if (timeDif < intervaltoAlarm && timeDif > -1L) {
-                        intervaltoAlarm = timeDif
-                        setAlarm = alarm
-                        Log.d("LocalAlarm", "Found better future date alarm: ID=${alarm.alarmId}, time=${alarm.alarmTime}, daysAway=$dayfromToday")
-                    }
-                }
-            }
-
-            if (!handledByRingOn) {
-                val timeDif = getTimeDifferenceInMillis(alarm.alarmTime)
-                Log.d("LocalAlarm", "Checking alarm (ID=${alarm.alarmId}): time=${alarm.alarmTime}, days=${alarm.days}, timeDiff=$timeDif")
-
-                if ((alarm.days[currentDay] == '1' || !hasRepeatDays) && timeDif > -1L) {
-                    if (timeDif < intervaltoAlarm) {
-                        intervaltoAlarm = timeDif
-                        setAlarm = alarm
-                        Log.d("LocalAlarm", "Found better alarm for today: ID=${alarm.alarmId}, time=${alarm.alarmTime}")
-                    }
-                } else {
-                    val daysAway = if (!hasRepeatDays) {
-                        1
-                    } else {
-                        // If today is active and already passed, advance search from tomorrow
-                        // instead of forcing a +6 day jump when earlier days in the week exist.
-                        val startDay = if (alarm.days[currentDay] == '1') (currentDay + 1) % 7 else currentDay
-                        val offset = if (alarm.days[currentDay] == '1') 1 else 0
-                        getDaysUntilNextAlarm(alarm.days, startDay) + offset
-                    }
-                    Log.d("LocalAlarm", "Days until next occurrence: $daysAway")
-
-                    val nextDif = getTimeDifferenceForDaysAhead(alarm.alarmTime, daysAway)
-                    if (nextDif < intervaltoAlarm && nextDif > -1L) {
-                        intervaltoAlarm = nextDif
-                        setAlarm = alarm
-                        Log.d("LocalAlarm", "Found better future day alarm: ID=${alarm.alarmId}, time=${alarm.alarmTime}, daysAway=$daysAway")
-                    }
-                }
+            if (candidateInterval != null && candidateInterval < intervaltoAlarm) {
+                intervaltoAlarm = candidateInterval
+                setAlarm = alarm
+                Log.d("LocalAlarm", "Selected closer alarm: ID=${alarm.alarmId}, interval=$candidateInterval")
             }
         } while (cursor.moveToNext())
         cursor.close()
@@ -120,9 +74,6 @@ fun getLatestAlarm(db: SQLiteDatabase, wantNextAlarm: Boolean, profile: String,c
             Log.d("LocalAlarm", "Selected local alarm: ID=${setAlarm.alarmId}, time=${setAlarm.alarmTime}, interval=$intervaltoAlarm")
 
             // Add the latest alarm details to the LOG table
-            val logDetails = """
-                Alarm Scheduled for ${setAlarm.alarmTime}
-            """.trimIndent()
             logdbHelper.insertLog(
                 "Alarm Scheduled for ${setAlarm.alarmTime}",
                 LogDatabaseHelper.Status.SUCCESS,
@@ -155,23 +106,84 @@ fun getLatestAlarm(db: SQLiteDatabase, wantNextAlarm: Boolean, profile: String,c
     }
 }
 
+internal fun computeLocalAlarmIntervalMillis(
+    alarmTime: String,
+    days: String,
+    alarmDate: String,
+    ringOn: Int,
+    nowCalendar: Calendar = Calendar.getInstance()
+): Long? {
+    if (days.length != 7 || days.any { it != '0' && it != '1' }) {
+        return null
+    }
+
+    val hasRepeatDays = days.contains('1')
+    val currentDay = nowCalendar.get(Calendar.DAY_OF_WEEK) - 1
+
+    if (ringOn == 1 || !hasRepeatDays) {
+        val dayFromToday = getDaysFromCurrentDate(alarmDate, nowCalendar)
+        if (dayFromToday == 0L && ringOn == 1) {
+            val timeDif = getTimeDifferenceForDaysAhead(alarmTime, 0, nowCalendar)
+            if (timeDif > -1L) {
+                return timeDif
+            }
+        } else if (dayFromToday >= 1L) {
+            val timeDif = getTimeDifferenceForDaysAhead(
+                alarmTime,
+                dayFromToday.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                nowCalendar
+            )
+            return if (timeDif > -1L) timeDif else null
+        }
+    }
+
+    val timeDif = getTimeDifferenceForDaysAhead(alarmTime, 0, nowCalendar)
+    if ((days[currentDay] == '1' || !hasRepeatDays) && timeDif > -1L) {
+        return timeDif
+    }
+
+    val daysAway = if (!hasRepeatDays) {
+        1
+    } else {
+        // If today is active and already passed, advance search from tomorrow
+        // instead of forcing a +6 day jump when earlier days in the week exist.
+        val startDay = if (days[currentDay] == '1') (currentDay + 1) % 7 else currentDay
+        val offset = if (days[currentDay] == '1') 1 else 0
+        getDaysUntilNextAlarm(days, startDay) + offset
+    }
+
+    val nextDif = getTimeDifferenceForDaysAhead(alarmTime, daysAway, nowCalendar)
+    return if (nextDif > -1L) nextDif else null
+}
+
 fun getTimeDifferenceInMillis(timeString: String): Long {
     return getTimeDifferenceForDaysAhead(timeString, 0)
 }
 
-private fun getTimeDifferenceForDaysAhead(timeString: String, daysAhead: Int): Long {
-    val timeFormat = SimpleDateFormat("HH:mm", Locale.ROOT)
+internal fun getTimeDifferenceForDaysAhead(
+    timeString: String,
+    daysAhead: Int,
+    nowCalendar: Calendar = Calendar.getInstance()
+): Long {
+    val trimmed = timeString.trim()
+    if (!Regex("""^\d{1,2}:\d{2}$""").matches(trimmed)) {
+        return -1L
+    }
+
+    val timeFormat = SimpleDateFormat("HH:mm", Locale.ROOT).apply {
+        isLenient = false
+        timeZone = nowCalendar.timeZone
+    }
     val receivedTime = try {
-        timeFormat.parse(timeString.trim())
+        timeFormat.parse(trimmed)
     } catch (_: Exception) {
         null
     } ?: return -1L
 
-    val parsedCalendar = Calendar.getInstance().apply {
+    val parsedCalendar = (nowCalendar.clone() as Calendar).apply {
         time = receivedTime
     }
-    val currentTime = Calendar.getInstance()
-    val targetCalendar = Calendar.getInstance().apply {
+    val targetCalendar = (nowCalendar.clone() as Calendar).apply {
         add(Calendar.DAY_OF_MONTH, daysAhead)
         set(Calendar.HOUR_OF_DAY, parsedCalendar.get(Calendar.HOUR_OF_DAY))
         set(Calendar.MINUTE, parsedCalendar.get(Calendar.MINUTE))
@@ -179,7 +191,7 @@ private fun getTimeDifferenceForDaysAhead(timeString: String, daysAhead: Int): L
         set(Calendar.MILLISECOND, 0)
     }
 
-    val diff = targetCalendar.timeInMillis - currentTime.timeInMillis
+    val diff = targetCalendar.timeInMillis - nowCalendar.timeInMillis
     return if (diff > 0L) diff else -1L
 }
 
@@ -189,19 +201,18 @@ fun getDaysUntilNextAlarm(alarmDays: String, currentDay: Int): Int {
     if (alarmDays.length != 7) {
         throw IllegalArgumentException("The alarmDays string must have exactly 7 characters")
     }
-
-    // Convert the string into a list of integers (0 or 1) representing the alarm status for each day
-    val alarms = alarmDays.map { it.toString().toInt() }
+    if (alarmDays.any { it != '0' && it != '1' }) {
+        throw IllegalArgumentException("The alarmDays string must contain only '0' or '1'")
+    }
 
     // Loop through the days starting from the current day to find the next "on" (1)
     for (i in 0 until 7) {
         val dayToCheck = (currentDay + i) % 7  // Wrap around the week using modulo
-        if (alarms[dayToCheck] == 1) {
+        if (alarmDays[dayToCheck] == '1') {
             return i  // Return the number of days until the next alarm is on
         }
     }
 
-    // If no alarms are on in the week, return -1
     return 0
 }
 
@@ -249,14 +260,19 @@ fun getMillisecondsUntilMidnight(): Long {
     return nextMidnight.timeInMillis - currentTime.timeInMillis
 }
 
-fun getDaysFromCurrentDate(dateString: String): Long {
+@JvmOverloads
+fun getDaysFromCurrentDate(
+    dateString: String,
+    nowCalendar: Calendar = Calendar.getInstance()
+): Long {
     val trimmed = dateString.trim()
-    if (trimmed.isEmpty()) {
+    if (trimmed.isEmpty() || !Regex("""^\d{4}-\d{2}-\d{2}$""").matches(trimmed)) {
         return -1L
     }
 
     val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
         isLenient = false
+        timeZone = nowCalendar.timeZone
     }
     val receivedDate: Date = try {
         dateFormat.parse(trimmed)
@@ -264,7 +280,7 @@ fun getDaysFromCurrentDate(dateString: String): Long {
         return -1L
     } ?: return -1L
 
-    val currentDate = Calendar.getInstance().apply {
+    val currentDate = (nowCalendar.clone() as Calendar).apply {
         set(Calendar.HOUR_OF_DAY, 0)
         set(Calendar.MINUTE, 0)
         set(Calendar.SECOND, 0)

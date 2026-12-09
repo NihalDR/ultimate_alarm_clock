@@ -288,101 +288,77 @@ class FirestoreDb {
   static Future<AlarmModel> getLatestAlarm(
     UserModel? user,
     AlarmModel alarmRecord,
-    bool wantNextAlarm,
-  ) async {
+    bool wantNextAlarm, {
+    String? triggeredAlarmId,
+    DateTime? now,
+  }) async {
     if (user == null) {
       alarmRecord.minutesSinceMidnight = -1;
+      alarmRecord.isEnabled = false;
       return alarmRecord;
     }
 
-    int nowInMinutes = 0;
-    if (wantNextAlarm == true) {
-      nowInMinutes = Utils.timeOfDayToInt(
-        TimeOfDay(
-          hour: TimeOfDay.now().hour,
-          minute: TimeOfDay.now().minute + 1,
-        ),
-      );
-    } else {
-      nowInMinutes = Utils.timeOfDayToInt(
-        TimeOfDay(
-          hour: TimeOfDay.now().hour,
-          minute: TimeOfDay.now().minute,
-        ),
-      );
-    }
+    final currentTime = now ?? DateTime.now();
 
-    late List<AlarmModel> alarms = [];
-
-    
     QuerySnapshot snapshotSharedAlarms = await _firebaseFirestore
         .collection('sharedAlarms')
         .where('isEnabled', isEqualTo: true)
-        .where(      
-        Filter.or(
-        Filter('sharedUserIds', arrayContains:  user.id),
-        Filter('ownerId', isEqualTo: user.id),
-      ),)
+        .where(
+          Filter.or(
+            Filter('sharedUserIds', arrayContains: user.id),
+            Filter('ownerId', isEqualTo: user.id),
+          ),
+        )
         .get();
 
-    final sharedAlarms = snapshotSharedAlarms.docs.map((DocumentSnapshot document) {
+    final alarms = snapshotSharedAlarms.docs.map((DocumentSnapshot document) {
       return AlarmModel.fromDocumentSnapshot(
         documentSnapshot: document,
         user: user,
       );
     }).toList();
-    
-    alarms.addAll(sharedAlarms);
 
-    if (alarms.isEmpty) {
+    if (!wantNextAlarm &&
+        triggeredAlarmId != null &&
+        triggeredAlarmId.isNotEmpty &&
+        !alarms.any(
+          (alarm) =>
+              alarm.alarmID == triggeredAlarmId ||
+              alarm.firestoreId == triggeredAlarmId,
+        )) {
+      try {
+        final doc = await _firebaseFirestore
+            .collection('sharedAlarms')
+            .doc(triggeredAlarmId)
+            .get();
+        if (doc.exists) {
+          final triggeredAlarm = AlarmModel.fromDocumentSnapshot(
+            documentSnapshot: doc,
+            user: user,
+          );
+          final isMember = triggeredAlarm.ownerId == user.id ||
+              (triggeredAlarm.sharedUserIds?.contains(user.id) ?? false);
+          if (isMember && triggeredAlarm.isEnabled) {
+            return triggeredAlarm;
+          }
+        }
+      } catch (e) {
+        debugPrint(
+          '❌ Error looking up triggered shared alarm $triggeredAlarmId: $e',
+        );
+      }
       alarmRecord.minutesSinceMidnight = -1;
+      alarmRecord.isEnabled = false;
       return alarmRecord;
-    } else {
-      // Get the closest alarm to the current time
-      AlarmModel closestAlarm = alarms.reduce((a, b) {
-        int aTimeUntilNextAlarm = a.minutesSinceMidnight - nowInMinutes;
-        int bTimeUntilNextAlarm = b.minutesSinceMidnight - nowInMinutes;
-
-        // Check if alarm repeats on any day
-        bool aRepeats = a.days.any((day) => day);
-        bool bRepeats = b.days.any((day) => day);
-
-        // If alarm is one-time and has already passed, set time until
-        // next alarm to next day
-        if (!aRepeats && aTimeUntilNextAlarm < 0) {
-          aTimeUntilNextAlarm += Duration.minutesPerDay;
-        }
-        if (!bRepeats && bTimeUntilNextAlarm < 0) {
-          bTimeUntilNextAlarm += Duration.minutesPerDay;
-        }
-
-        // If alarm repeats on any day, find the next upcoming day
-        if (aRepeats) {
-          int currentDay = DateTime.now().weekday - 1;
-          for (int i = 0; i < a.days.length; i++) {
-            int dayIndex = (currentDay + i) % a.days.length;
-            if (a.days[dayIndex]) {
-              aTimeUntilNextAlarm += i * Duration.minutesPerDay;
-              break;
-            }
-          }
-        }
-
-        if (bRepeats) {
-          int currentDay = DateTime.now().weekday - 1;
-          for (int i = 0; i < b.days.length; i++) {
-            int dayIndex = (currentDay + i) % b.days.length;
-            if (b.days[dayIndex]) {
-              bTimeUntilNextAlarm += i * Duration.minutesPerDay;
-              break;
-            }
-          }
-        }
-
-        return aTimeUntilNextAlarm < bTimeUntilNextAlarm ? a : b;
-      });
-      return closestAlarm;
     }
+
+    return Utils.selectLatestAlarm(
+      alarms,
+      alarmRecord,
+      wantNextAlarm: wantNextAlarm,
+      triggeredAlarmId: triggeredAlarmId,
+      now: currentTime,
+    );
   }
 
   static updateAlarm(String? userId, AlarmModel alarmRecord) async {

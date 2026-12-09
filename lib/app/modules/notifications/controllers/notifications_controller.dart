@@ -97,10 +97,15 @@ class NotificationsController extends GetxController {
   /// Schedules a shared alarm immediately after acceptance
   Future<void> scheduleAcceptedSharedAlarm(AlarmModel alarm) async {
     try {
-      // Calculate time to alarm
+      // Calculate time to alarm using the next enabled weekday/date occurrence
       TimeOfDay alarmTimeOfDay = Utils.stringToTimeOfDay(alarm.alarmTime);
-      DateTime alarmDateTime = Utils.timeOfDayToDateTime(alarmTimeOfDay);
-      int intervalToAlarm = Utils.getMillisecondsToAlarm(DateTime.now(), alarmDateTime);
+      final nowDateTime = DateTime.now();
+      final nextOccurrence = Utils.getNextOccurrenceDateTime(
+        alarm,
+        now: nowDateTime,
+        treatCurrentMinuteAsPassed: true,
+      );
+      int intervalToAlarm = nextOccurrence.difference(nowDateTime).inMilliseconds;
       
       if (intervalToAlarm <= 0) {
         debugPrint('⏰ Accepted shared alarm time is in the past, not scheduling: ${alarm.alarmTime}');
@@ -133,6 +138,7 @@ class NotificationsController extends GetxController {
       // Update tracking in home controller
       homeController.lastScheduledAlarmId = alarm.firestoreId ?? '';
       homeController.lastScheduledAlarmTime = alarmTimeOfDay;
+      homeController.lastScheduledAlarmOccurrence = nextOccurrence;
       homeController.lastScheduledAlarmIsShared = true;
       
       debugPrint('✅ Successfully scheduled accepted shared alarm: ${alarm.alarmTime}');

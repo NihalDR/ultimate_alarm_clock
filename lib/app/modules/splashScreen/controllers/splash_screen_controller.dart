@@ -22,10 +22,13 @@ class SplashScreenController extends GetxController {
   late Rx<AlarmModel> currentlyRingingAlarm =
       homeController.genFakeAlarmModel().obs;
 
-  getCurrentlyRingingAlarm() async {
+  getCurrentlyRingingAlarm({String? triggeredAlarmId}) async {
     AlarmModel _alarmRecord = homeController.genFakeAlarmModel();
-    AlarmModel latestAlarm =
-        await IsarDb.getLatestAlarm(_alarmRecord, false);
+    AlarmModel latestAlarm = await IsarDb.getLatestAlarm(
+      _alarmRecord,
+      false,
+      triggeredAlarmId: triggeredAlarmId,
+    );
     debugPrint('CURRENT RINGING : ${latestAlarm.alarmTime}');
     return latestAlarm;
   }
@@ -37,8 +40,11 @@ class SplashScreenController extends GetxController {
         await IsarDb.getLatestAlarm(_alarmRecord, true);
     AlarmModel firestoreLatestAlarm =
         await FirestoreDb.getLatestAlarm(_userModel, _alarmRecord, true);
-    AlarmModel latestAlarm =
-        Utils.getFirstScheduledAlarm(isarLatestAlarm, firestoreLatestAlarm);
+    AlarmModel latestAlarm = Utils.getFirstScheduledAlarm(
+      isarLatestAlarm,
+      firestoreLatestAlarm,
+      treatCurrentMinuteAsPassed: true,
+    );
     debugPrint('LATEST : ${latestAlarm.alarmTime}');
 
     return latestAlarm;
@@ -109,7 +115,10 @@ class SplashScreenController extends GetxController {
       if (call.method == 'appStartup') {
         bool shouldAlarmRing = call.arguments['shouldAlarmRing'];
         bool isSharedAlarm = call.arguments['isSharedAlarm'] ?? false;
-        print("shouldring: $shouldAlarmRing, isSharedAlarm: $isSharedAlarm");
+        String? triggeredAlarmId = call.arguments['alarmID'] as String?;
+        print(
+          "shouldring: $shouldAlarmRing, isSharedAlarm: $isSharedAlarm, alarmID: $triggeredAlarmId",
+        );
         
         // This indicates the app was started through native code
         if (shouldAlarmRing == true) {
@@ -121,106 +130,142 @@ class SplashScreenController extends GetxController {
             shouldAlarmRing = false;
           }
           
-            if (shouldAlarmRing) {
+          if (shouldAlarmRing) {
+            // Get the currently ringing alarm based on its type
+            if (isSharedAlarm) {
+              // Get shared alarm from Firestore
+              UserModel? userModel = await SecureStorageProvider().retrieveUserModel();
+              AlarmModel sharedAlarmModel = homeController.genFakeAlarmModel();
+              currentlyRingingAlarm.value = await FirestoreDb.getLatestAlarm(
+                userModel,
+                sharedAlarmModel,
+                false,
+                triggeredAlarmId: triggeredAlarmId,
+              );
+              debugPrint('Using SHARED alarm for ring screen: ${currentlyRingingAlarm.value.alarmTime}');
+            } else {
+              // Get local alarm from Isar
+              currentlyRingingAlarm.value = await getCurrentlyRingingAlarm(
+                triggeredAlarmId: triggeredAlarmId,
+              );
+              debugPrint('Using LOCAL alarm for ring screen: ${currentlyRingingAlarm.value.alarmTime}');
+            }
+
+            if (currentlyRingingAlarm.value.minutesSinceMidnight < 0 ||
+                !currentlyRingingAlarm.value.isEnabled) {
+              debugPrint(
+                'Resolved firing alarm is missing or disabled, navigating home',
+              );
+              Get.offNamed('/bottom-navigation-bar');
+              return;
+            }
+
             // IMPORTANT: For shared alarms, don't refresh Firestore immediately
             // This prevents the "gone off" issue when the owner dismisses the alarm
             if (isSharedAlarm) {
               debugPrint('🔔 Shared alarm is firing - preventing immediate Firestore refresh');
-              // Delay the Firestore refresh to allow alarm to ring properly
               homeController.handleSharedAlarmFiring();
             }
+
+            // Set the flag in the alarm model to ensure correct handling downstream
+            currentlyRingingAlarm.value.isSharedAlarmEnabled = isSharedAlarm;
             
-              // Get the currently ringing alarm based on its type
-              if (isSharedAlarm) {
-                // Get shared alarm from Firestore
-                UserModel? userModel = await SecureStorageProvider().retrieveUserModel();
-                AlarmModel sharedAlarmModel = homeController.genFakeAlarmModel();
-                currentlyRingingAlarm.value = await FirestoreDb.getLatestAlarm(
-                  userModel, 
-                  sharedAlarmModel, 
-                  false
-                );
-                debugPrint('Using SHARED alarm for ring screen: ${currentlyRingingAlarm.value.alarmTime}');
-              } else {
-                // Get local alarm from Isar
-              currentlyRingingAlarm.value = await getCurrentlyRingingAlarm();
-                debugPrint('Using LOCAL alarm for ring screen: ${currentlyRingingAlarm.value.alarmTime}');
+            // Store the alarm type in HomeController for proper cleanup later
+            homeController.lastScheduledAlarmIsShared = isSharedAlarm;
+            
+            // Update max snooze count from database if needed
+            if (!isSharedAlarm && currentlyRingingAlarm.value.isarId > 0) {
+              final dbAlarm = await IsarDb.getAlarm(currentlyRingingAlarm.value.isarId);
+              if (dbAlarm != null && dbAlarm.maxSnoozeCount != currentlyRingingAlarm.value.maxSnoozeCount) {
+                currentlyRingingAlarm.value.maxSnoozeCount = dbAlarm.maxSnoozeCount;
               }
-              
-              // Set the flag in the alarm model to ensure correct handling downstream
-              currentlyRingingAlarm.value.isSharedAlarmEnabled = isSharedAlarm;
-              
-              // Store the alarm type in HomeController for proper cleanup later
-              homeController.lastScheduledAlarmIsShared = isSharedAlarm;
-              
-              // Update max snooze count from database if needed
-              if (currentlyRingingAlarm.value.alarmID != null) {
-                final dbAlarm = await IsarDb.getAlarm(currentlyRingingAlarm.value.isarId);
-                if (dbAlarm != null && dbAlarm.maxSnoozeCount != currentlyRingingAlarm.value.maxSnoozeCount) {
-                  currentlyRingingAlarm.value.maxSnoozeCount = dbAlarm.maxSnoozeCount;
-                }
-              }
-              
-              // Navigate to the alarm ring screen
-              Get.offNamed('/alarm-ring', arguments: currentlyRingingAlarm.value);
+            }
+            
+            // Navigate to the alarm ring screen
+            Get.offNamed('/alarm-ring', arguments: currentlyRingingAlarm.value);
+          } else {
+            if (isSharedAlarm) {
+              UserModel? userModel = await SecureStorageProvider().retrieveUserModel();
+              AlarmModel sharedAlarmModel = homeController.genFakeAlarmModel();
+              currentlyRingingAlarm.value = await FirestoreDb.getLatestAlarm(
+                userModel,
+                sharedAlarmModel,
+                false,
+                triggeredAlarmId: triggeredAlarmId,
+              );
             } else {
-              currentlyRingingAlarm.value = await getCurrentlyRingingAlarm();
-              // If the alarm is set to NEVER repeat, then it will be chosen as
-              // the next alarm to ring by default as it would ring the next day
+              currentlyRingingAlarm.value = await getCurrentlyRingingAlarm(
+                triggeredAlarmId: triggeredAlarmId,
+              );
+            }
+            // If the alarm is set to NEVER repeat, disable it before looking up
+            // the next alarm so it does not get rescheduled as tomorrow's alarm.
+            if (currentlyRingingAlarm.value.minutesSinceMidnight >= 0 &&
+                currentlyRingingAlarm.value.isEnabled) {
+              currentlyRingingAlarm.value.isSharedAlarmEnabled = isSharedAlarm;
               if (currentlyRingingAlarm.value.days
                   .every((element) => element == false)) {
                 currentlyRingingAlarm.value.isEnabled = false;
 
                 if (currentlyRingingAlarm.value.isSharedAlarmEnabled == false) {
-                  IsarDb.updateAlarm(currentlyRingingAlarm.value);
+                  await IsarDb.updateAlarm(currentlyRingingAlarm.value);
                 } else {
-                  FirestoreDb.updateAlarm(
+                  await FirestoreDb.updateAlarm(
                     currentlyRingingAlarm.value.ownerId,
                     currentlyRingingAlarm.value,
                   );
                 }
               }
+            }
 
-              AlarmModel latestAlarm = await getNextAlarm();
+            AlarmModel latestAlarm = await getNextAlarm();
 
-              TimeOfDay latestAlarmTimeOfDay =
-                  Utils.stringToTimeOfDay(latestAlarm.alarmTime);
+            TimeOfDay latestAlarmTimeOfDay =
+                Utils.stringToTimeOfDay(latestAlarm.alarmTime);
 // This condition will never satisfy because this will only occur if fake mode
 // is returned as latest alarm
-              if (latestAlarm.isEnabled == false) {
-                debugPrint('STOPPED IF CONDITION with latest = '
-                    '${latestAlarmTimeOfDay.toString()} and ');
-                await alarmChannel.invokeMethod('cancelAllScheduledAlarms');
-              } else {
-                int intervaltoAlarm = Utils.getMillisecondsToAlarm(
-                  DateTime.now(),
-                  Utils.timeOfDayToDateTime(latestAlarmTimeOfDay),
-                );
+            if (latestAlarm.isEnabled == false ||
+                latestAlarm.minutesSinceMidnight < 0) {
+              debugPrint('STOPPED IF CONDITION with latest = '
+                  '${latestAlarmTimeOfDay.toString()} and ');
+              await alarmChannel.invokeMethod('cancelAllAlarms');
+            } else {
+              final nowDateTime = DateTime.now();
+              final nextOccurrence = Utils.getNextOccurrenceDateTime(
+                latestAlarm,
+                now: nowDateTime,
+                treatCurrentMinuteAsPassed: true,
+              );
+              int intervaltoAlarm =
+                  nextOccurrence.difference(nowDateTime).inMilliseconds;
+              final String nextAlarmId = latestAlarm.isSharedAlarmEnabled
+                  ? (latestAlarm.firestoreId ?? '')
+                  : latestAlarm.alarmID;
 
-                try {
-                  await alarmChannel.invokeMethod('scheduleAlarm', {
-                    'isSharedAlarm': latestAlarm.isSharedAlarmEnabled,
-                    'isActivityEnabled': latestAlarm.isActivityEnabled,
-                    'isLocationEnabled': latestAlarm.isLocationEnabled,
-                    'locationConditionType': latestAlarm.locationConditionType,
-                    'isWeatherEnabled': latestAlarm.isWeatherEnabled,
-                    'weatherConditionType': latestAlarm.weatherConditionType,
-                    'intervalToAlarm': intervaltoAlarm,
-                    'location': latestAlarm.location,
-                    'weatherTypes': jsonEncode(latestAlarm.weatherTypes),
-                    'smartControlCombinationType': latestAlarm.smartControlCombinationType,
-                  });
+              try {
+                await alarmChannel.invokeMethod('scheduleAlarm', {
+                  'isSharedAlarm': latestAlarm.isSharedAlarmEnabled,
+                  'isActivityEnabled': latestAlarm.isActivityEnabled,
+                  'isLocationEnabled': latestAlarm.isLocationEnabled,
+                  'locationConditionType': latestAlarm.locationConditionType,
+                  'isWeatherEnabled': latestAlarm.isWeatherEnabled,
+                  'weatherConditionType': latestAlarm.weatherConditionType,
+                  'intervalToAlarm': intervaltoAlarm,
+                  'location': latestAlarm.location,
+                  'weatherTypes': jsonEncode(latestAlarm.weatherTypes),
+                  'alarmID': nextAlarmId,
+                  'smartControlCombinationType': latestAlarm.smartControlCombinationType,
+                });
 
-
-                  print("Scheduled...");
-                } on PlatformException catch (e) {
-                  print("Failed to schedule alarm: ${e.message}");
-                }
+                print("Scheduled...");
+              } on PlatformException catch (e) {
+                print("Failed to schedule alarm: ${e.message}");
               }
-              SystemNavigator.pop();
-              Get.offNamed('/bottom-navigation-bar');
+            }
+            SystemNavigator.pop();
+            Get.offNamed('/bottom-navigation-bar');
 
-              alarmChannel.invokeMethod('minimizeApp');
+            alarmChannel.invokeMethod('minimizeApp');
           }
         }
       }

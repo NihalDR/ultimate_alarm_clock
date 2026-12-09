@@ -335,6 +335,9 @@ class WeatherFetcherService() : Service() {
             putExtra("initialRoute", "/")
             putExtra("alarmRing", "true")
             putExtra("isAlarm", "true")
+            if (alarmID.isNotEmpty()) {
+                putExtra("alarmID", alarmID)
+            }
             if (isSharedAlarm) {
                 putExtra("isSharedAlarm", true)
             }

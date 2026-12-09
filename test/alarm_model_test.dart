@@ -1,5 +1,22 @@
+import 'package:cloud_firestore/cloud_firestore.dart' as firestore;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ultimate_alarm_clock/app/data/models/alarm_model.dart';
+import 'package:ultimate_alarm_clock/app/data/models/user_model.dart';
+
+// ignore: subtype_of_sealed_class
+class _FakeDocumentSnapshot extends Fake
+    implements firestore.DocumentSnapshot<Map<String, dynamic>> {
+  _FakeDocumentSnapshot(this._id, this._data);
+
+  final String _id;
+  final Map<String, dynamic>? _data;
+
+  @override
+  String get id => _id;
+
+  @override
+  Map<String, dynamic>? data() => _data;
+}
 
 void main() {
   group('AlarmModel serialization and coercion', () {
@@ -32,12 +49,16 @@ void main() {
       final alarm = AlarmModel.fromMap({
         'alarmTime': '07:45',
       });
+      final alarmWithSeconds = AlarmModel.fromMap({
+        'alarmTime': '07:45:30',
+      });
       final emptyTime = AlarmModel.fromMap({
         'alarmTime': '',
       });
 
       expect(alarm.alarmTime, '07:45');
       expect(alarm.minutesSinceMidnight, 465);
+      expect(alarmWithSeconds.minutesSinceMidnight, 465);
       expect(emptyTime.alarmTime, '00:00');
       expect(emptyTime.minutesSinceMidnight, 0);
     });
@@ -104,6 +125,66 @@ void main() {
       expect(decoded.smartControlCombinationType, 1);
       expect(decoded.isSunriseEnabled, isTrue);
       expect(decoded.sunriseDuration, 20);
+    });
+
+    test(
+      'fromDocumentSnapshot applies per-user offsetDetails and defaults',
+      () {
+      final user = UserModel(
+        fullName: 'Test User',
+        firstName: 'Test',
+        lastName: 'User',
+        email: 'test@example.com',
+        id: 'member-1',
+      );
+      final snapshot = _FakeDocumentSnapshot('fs-99', {
+        'firestoreId': 'fs-99',
+        'alarmID': 'local-99',
+        'alarmTime': '08:00',
+        'isSharedAlarmEnabled': true,
+        'days': [true, false, false, false, false, false, false],
+        'offsetDetails': {
+          'member-1': {
+            'offsetDuration': 20,
+            'offsettedTime': '07:40',
+            'isOffsetBefore': true,
+          },
+        },
+      });
+
+      final model = AlarmModel.fromDocumentSnapshot(
+        documentSnapshot: snapshot,
+        user: user,
+      );
+
+      expect(model.mainAlarmTime, '08:00');
+      expect(model.alarmTime, '07:40');
+      expect(model.minutesSinceMidnight, 460);
+      expect(model.isSharedAlarmEnabled, isTrue);
+      expect(model.days.first, isTrue);
+    });
+
+    test('toSQFliteMap and fromMapSQFlite round-trip schedule fields', () {
+      final original = AlarmModel.fromMap({
+        'alarmID': 'sql-7',
+        'alarmTime': '06:15',
+        'minutesSinceMidnight': 375,
+        'days': [true, false, true, false, false, false, false],
+        'alarmDate': '2026-12-09',
+        'ringOn': true,
+        'isEnabled': true,
+      });
+
+      final sqlMap = original.toSQFliteMap();
+      final decoded = AlarmModel.fromMap({}).fromMapSQFlite(sqlMap);
+
+      expect(decoded.alarmID, 'sql-7');
+      expect(decoded.alarmTime, '06:15');
+      expect(decoded.minutesSinceMidnight, 375);
+      expect(decoded.days, [true, false, true, false, false, false, false]);
+      expect(decoded.alarmDate, '2026-12-09');
+      expect(decoded.ringOn, isTrue);
+      expect(decoded.isEnabled, isTrue);
     });
   });
 }

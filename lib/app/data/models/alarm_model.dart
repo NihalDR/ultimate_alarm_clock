@@ -582,7 +582,9 @@ class AlarmModel {
     if (value is int) return value;
     if (value is num) return value.toInt();
     final parts = alarmTime.split(':');
-    if (parts.length == 2) {
+    final hasValidSecond = parts.length == 2 ||
+        (parts.length == 3 && int.tryParse(parts[2].trim()) != null);
+    if (hasValidSecond) {
       final hour = int.tryParse(parts[0].trim());
       final minute = int.tryParse(parts[1].trim());
       if (hour != null &&

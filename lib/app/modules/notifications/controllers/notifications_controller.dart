@@ -3,7 +3,6 @@ import 'package:ultimate_alarm_clock/app/data/models/user_model.dart';
 import 'package:ultimate_alarm_clock/app/data/providers/secure_storage_provider.dart';
 import 'package:ultimate_alarm_clock/app/data/providers/isar_provider.dart';
 import 'package:uuid/uuid.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -12,7 +11,6 @@ import '../../../data/models/alarm_model.dart';
 import '../../../data/models/profile_model.dart';
 import '../../../data/providers/firestore_provider.dart';
 import '../../home/controllers/home_controller.dart';
-import '../../../utils/utils.dart';
 
 class NotificationsController extends GetxController {
 
@@ -73,84 +71,29 @@ class NotificationsController extends GetxController {
     await IsarDb.addAlarm(alarm);
   }
 
-    Future acceptSharedALarm(String alarmOwnerId, String alarmId) async {
-    try {
+  Future<String> acceptSharedALarm(String alarmOwnerId, String alarmId) async {
     final alarmMap = await FirestoreDb.receiveAlarm(alarmOwnerId, alarmId);
-      final alarm = AlarmModel.fromMap(alarmMap);
+    final alarm = AlarmModel.fromMap(alarmMap);
     alarm.alarmID = Uuid().v4();
     alarm.profile = selectedProfile.value;
       
-      // Accept the shared alarm in Firestore
     await FirestoreDb.acceptSharedAlarm(alarmOwnerId, alarm);
-      
-      // IMPORTANT: Immediately schedule the shared alarm on this device
-      await scheduleAcceptedSharedAlarm(alarm);
-      
-      debugPrint('✅ Successfully accepted and scheduled shared alarm: ${alarm.alarmTime}');
-    } catch (e) {
-      debugPrint('❌ Error accepting shared alarm: $e');
-      rethrow;
-    }
-  }
 
-  /// Schedules a shared alarm immediately after acceptance
-  Future<void> scheduleAcceptedSharedAlarm(AlarmModel alarm) async {
+    // Membership is committed even if the device cannot arm an alarm yet.
     try {
-      // Calculate time to alarm using the next enabled weekday/date occurrence
       final user = homeController.userModel.value ??
           await SecureStorageProvider().retrieveUserModel();
-      if (user == null) return;
-      final scheduled = await homeController.scheduleNextAlarm(shared: true, user: user);
-      if (scheduled == null) return;
-      final nowDateTime = DateTime.now();
-      final nextOccurrence = Utils.getNextOccurrenceDateTime(
-        alarm,
-        now: nowDateTime,
-        treatCurrentMinuteAsPassed: true,
-      );
-      final scheduledTime = DateFormat('HH:mm').format(nextOccurrence);
-
-      final isSameDay = nextOccurrence.year == nowDateTime.year &&
-          nextOccurrence.month == nowDateTime.month &&
-          nextOccurrence.day == nowDateTime.day;
-      final confirmationText = isSameDay
-          ? 'The alarm will ring at $scheduledTime'
-          : 'The alarm will ring on '
-              '${DateFormat('EEE, MMM d').format(nextOccurrence)} '
-              'at $scheduledTime';
-
-      // Show confirmation to user
-      Get.snackbar(
-        'Shared Alarm Accepted! 🔔',
-        confirmationText,
-        snackPosition: SnackPosition.TOP,
-        backgroundColor: Colors.green.withOpacity(0.9),
-        colorText: Colors.white,
-        duration: const Duration(seconds: 3),
-        margin: const EdgeInsets.all(10),
-        borderRadius: 10,
-        icon: const Icon(
-          Icons.check_circle,
-          color: Colors.white,
-          size: 30,
-        ),
-      );
-      
+      if (user != null) {
+        final next = await homeController.scheduleNextAlarm(shared: true, user: user);
+        if (next != null) {
+          return 'Next shared alarm: ${DateFormat('EEE, MMM d, HH:mm').format(next)}';
+        }
+      }
     } catch (e) {
       debugPrint('❌ Error scheduling accepted shared alarm: $e');
-      
-      // Show error to user
-      Get.snackbar(
-        'Error',
-        'Failed to schedule the shared alarm. Please try again.',
-        snackPosition: SnackPosition.TOP,
-        backgroundColor: Colors.red.withOpacity(0.9),
-        colorText: Colors.white,
-        duration: const Duration(seconds: 3),
-      );
-      
-      rethrow;
     }
+    homeController.forceRefreshSharedAlarms();
+    return 'Scheduling not confirmed. Check your alarms on Home.';
   }
 }
 

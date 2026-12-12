@@ -470,6 +470,13 @@ class AlarmModel {
   }
 
   static Map<String, dynamic> toMap(AlarmModel alarmRecord) {
+    // Firestore stores the owner's time. A member's offset is applied on read.
+    final personal = alarmRecord.isSharedAlarmEnabled &&
+        alarmRecord.personalOffsetMinutes != 0;
+    final minutes = personal
+        ? (alarmRecord.minutesSinceMidnight - alarmRecord.personalOffsetMinutes) %
+            Duration.minutesPerDay
+        : alarmRecord.minutesSinceMidnight;
     final alarmMap = <String, dynamic>{
       'firestoreId': alarmRecord.firestoreId,
       'alarmID': alarmRecord.alarmID,
@@ -481,7 +488,10 @@ class AlarmModel {
       'ownerName': alarmRecord.ownerName,
       'sharedUserIds': alarmRecord.sharedUserIds,
       'days': alarmRecord.days,
-      'alarmTime': alarmRecord.alarmTime,
+      'alarmTime': personal
+          ? '${(minutes ~/ 60).toString().padLeft(2, '0')}:'
+              '${(minutes % 60).toString().padLeft(2, '0')}'
+          : alarmRecord.alarmTime,
       'intervalToAlarm': alarmRecord.intervalToAlarm,
       'isEnabled': alarmRecord.isEnabled,
       'isActivityEnabled': alarmRecord.isActivityEnabled,
@@ -490,7 +500,7 @@ class AlarmModel {
       'weatherConditionType': alarmRecord.weatherConditionType,
       'activityConditionType': alarmRecord.activityConditionType,
       'activityInterval': alarmRecord.activityInterval,
-      'minutesSinceMidnight': alarmRecord.minutesSinceMidnight,
+      'minutesSinceMidnight': minutes,
       'isLocationEnabled': alarmRecord.isLocationEnabled,
       'locationConditionType': alarmRecord.locationConditionType,
       'location': alarmRecord.location,

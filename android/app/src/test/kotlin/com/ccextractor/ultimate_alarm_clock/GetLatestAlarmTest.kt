@@ -14,6 +14,30 @@ import java.util.TimeZone
  * matching `Calendar.DAY_OF_WEEK - 1` and `AlarmModel.boolListToString`.
  */
 class GetLatestAlarmTest {
+    @Test
+    fun sharedEditRecomputesMidnightCrossingFromOwnerDays() {
+        val monday = cal(2026, 12, 7, 12, 0)
+        assertEquals("0010000" to 735L * 60000, editedSharedSchedule(
+            "00:15", "0100000", "", false, 30, monday
+        ))
+        assertEquals("0100000" to 675L * 60000, editedSharedSchedule(
+            "23:15", "0100000", "", false, 30, monday
+        ))
+        assertEquals("1000000" to 705L * 60000, editedSharedSchedule(
+            "23:45", "0100000", "2026-12-07", true, -30, cal(2026, 12, 6, 12, 0)
+        ))
+    }
+
+    @Test
+    fun sharedEditKeepsRingOnBeforeRepeatMask() {
+        val thursday = cal(2026, 12, 10, 12, 0)
+        assertEquals(hoursMs(21), editedSharedSchedule(
+            "09:00", "0010000", "2026-12-11", true, 0, thursday
+        )?.second)
+        assertEquals(hoursMs(117), editedSharedSchedule(
+            "09:00", "0010000", "2026-12-11", false, 0, thursday
+        )?.second)
+    }
 
     private val utc: TimeZone = TimeZone.getTimeZone("UTC")
     private val newYork: TimeZone = TimeZone.getTimeZone("America/New_York")

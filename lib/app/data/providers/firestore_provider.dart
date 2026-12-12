@@ -970,7 +970,7 @@ await _firebaseFirestore
 
   static Future<void> triggerRescheduleUpdate(AlarmModel alarmData) async {
     try {
-
+      final base = AlarmModel.toMap(alarmData);
 
       await _firebaseFirestore
           .collection('sharedAlarms')
@@ -979,8 +979,8 @@ await _firebaseFirestore
         'lastUpdated': FieldValue.serverTimestamp(),
         'lastEditedUserId': _firebaseAuthInstance.currentUser?.uid,
 
-        'alarmTime': alarmData.alarmTime,
-        'minutesSinceMidnight': alarmData.minutesSinceMidnight,
+        'alarmTime': base['alarmTime'],
+        'minutesSinceMidnight': base['minutesSinceMidnight'],
         'isEnabled': alarmData.isEnabled,
       });
       

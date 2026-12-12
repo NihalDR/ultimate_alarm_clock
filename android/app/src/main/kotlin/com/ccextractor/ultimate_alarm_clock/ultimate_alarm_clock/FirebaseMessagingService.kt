@@ -136,12 +136,22 @@ class FirebaseMessagingService : FirebaseMessagingService() {
             
             
             val now = Calendar.getInstance()
-            val newIntervalToAlarm = computeEditedSharedIntervalMillis(
-                newAlarmTime,
-                sharedPreferences.getLong("flutter.shared_alarm_trigger_at_ms", 0L),
-                sharedPreferences.getString("flutter.shared_alarm_days", null).orEmpty(),
-                now
-            )
+            val baseDays = sharedPreferences.getString("flutter.shared_alarm_base_days", null)
+            val (days, newIntervalToAlarm) = if (baseDays != null) {
+                editedSharedSchedule(
+                    newAlarmTime, baseDays,
+                    sharedPreferences.getString("flutter.shared_alarm_date", null).orEmpty(),
+                    sharedPreferences.getBoolean("flutter.shared_alarm_ring_on", false),
+                    sharedPreferences.getInt("flutter.shared_alarm_offset", 0), now
+                ) ?: return
+            } else {
+                val days = sharedPreferences.getString("flutter.shared_alarm_days", null).orEmpty()
+                days to computeEditedSharedIntervalMillis(
+                    newAlarmTime,
+                    sharedPreferences.getLong("flutter.shared_alarm_trigger_at_ms", 0L),
+                    days, now
+                )
+            }
             if (newIntervalToAlarm <= 0) {
                 Log.e("FCM", "❌ New alarm time is in the past or invalid: $newAlarmTime")
                 return
@@ -177,6 +187,7 @@ class FirebaseMessagingService : FirebaseMessagingService() {
             
             val editor = sharedPreferences.edit()
             editor.putString("flutter.shared_alarm_time", newAlarmTime)
+            editor.putString("flutter.shared_alarm_days", days)
             editor.putLong("flutter.shared_alarm_trigger_at_ms", triggerAtMillis)
             editor.apply()
             

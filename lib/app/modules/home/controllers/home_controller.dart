@@ -372,9 +372,6 @@ class HomeController extends GetxController {
         
         try {
           await forceRefreshSharedAlarms();
-          
-          
-          await checkAndReschedulePersistedSharedAlarms();
         } catch (e) {
           debugPrint('Error during initial shared alarm refresh: $e');
           
@@ -418,7 +415,6 @@ class HomeController extends GetxController {
         
         // Initialize shared alarm functionality
         await forceRefreshSharedAlarms();
-        await checkAndReschedulePersistedSharedAlarms();
         setupSharedAlarmListener();
         setupPeriodicSharedAlarmCheck();
         setupUserNotificationListener();
@@ -470,7 +466,6 @@ class HomeController extends GetxController {
         
         // Initialize shared alarm functionality
         await forceRefreshSharedAlarms();
-        await checkAndReschedulePersistedSharedAlarms();
         setupSharedAlarmListener();
         setupPeriodicSharedAlarmCheck();
         setupUserNotificationListener();
@@ -487,37 +482,6 @@ class HomeController extends GetxController {
 
   
   
-  Future<void> checkAndReschedulePersistedSharedAlarms() async {
-    try {
-      debugPrint('🔍 Checking for persisted shared alarms on app startup...');
-      
-      final result = await alarmChannel.invokeMethod('checkPersistedSharedAlarm');
-      
-      if (result != null && result['hasActiveSharedAlarm'] == true) {
-        final alarmTime = result['alarmTime'] as String;
-        final alarmId = result['alarmId'] as String;
-        
-        debugPrint('✅ Found persisted shared alarm: $alarmTime (ID: $alarmId)');
-        
-        
-        final now = DateTime.now();
-        final todayDate = DateFormat('yyyy-MM-dd').format(now);
-        final alarmDateTime = DateTime.parse('$todayDate $alarmTime:00');
-        
-        if (alarmDateTime.isAfter(now)) {
-          debugPrint('⏰ Persisted shared alarm is still valid, keeping it scheduled');
-          
-        } else {
-          debugPrint('🗑️ Persisted shared alarm is in the past, clearing it');
-          await alarmChannel.invokeMethod('clearSharedAlarmCache');
-        }
-      } else {
-        debugPrint('❌ No persisted shared alarm found');
-      }
-    } catch (e) {
-      debugPrint('❌ Error checking persisted shared alarms: $e');
-    }
-  }
 
   
   void setupSharedAlarmListener() {
@@ -538,6 +502,7 @@ class HomeController extends GetxController {
       debugPrint('📡 Received shared alarm update: ${snapshot.docChanges.length} changes');
       
       for (DocumentChange change in snapshot.docChanges) {
+        clearAlarmTracking(change.doc.id, true);
         if (change.type == DocumentChangeType.modified) {
           try {
             AlarmModel updatedAlarm = AlarmModel.fromDocumentSnapshot(
@@ -559,57 +524,20 @@ class HomeController extends GetxController {
             debugPrint('   - Is shared: ${updatedAlarm.isSharedAlarmEnabled}');
             
 
-            if (updatedAlarm.isEnabled && updatedAlarm.isSharedAlarmEnabled) {
-              
-
-              final now = DateTime.now();
-              final nextOccurrence = Utils.getNextOccurrenceDateTime(
-                updatedAlarm,
-                now: now,
-                treatCurrentMinuteAsPassed: true,
+            if (updatedAlarm.isEnabled && updatedAlarm.isSharedAlarmEnabled &&
+                lastEditedUserId != null && currentUserId != null &&
+                lastEditedUserId != currentUserId) {
+              showSharedAlarmUpdateNotification(
+                updatedAlarm.alarmTime,
+                updatedAlarm.ownerName ?? 'Someone',
               );
-              int intervalToAlarm = nextOccurrence.difference(now).inMilliseconds;
-              
-              if (intervalToAlarm > 0) {
-                debugPrint('🔄 Applying shared alarm update: ${updatedAlarm.alarmTime}');
-                
-
-                clearAlarmTracking(updatedAlarm.firestoreId ?? '', true);
-                
-
-                lastRefreshTime = 0;
-                
-                debugPrint('✅ Automatically updated shared alarm to new time: ${updatedAlarm.alarmTime}');
-                
-
-                refreshTimer = true;
-                refreshUpcomingAlarms();
-                
-
-                if (lastEditedUserId != null && 
-                    currentUserId != null && 
-                    lastEditedUserId != currentUserId) {
-                  debugPrint('👥 Alarm updated by another user - this is a receiver update');
-                  
-
-                  showSharedAlarmUpdateNotification(
-                    updatedAlarm.alarmTime,
-                    updatedAlarm.ownerName ?? 'Someone',
-                  );
-                }
-              } else {
-                debugPrint('⏰ Updated shared alarm time is in the past, clearing cache');
-                clearSharedAlarmCache();
-              }
-            } else {
-              debugPrint('❌ Updated alarm is disabled or not shared, clearing cache');
-              clearSharedAlarmCache();
             }
           } catch (e) {
             debugPrint('❌ Error processing shared alarm update: $e');
           }
         }
       }
+      if (snapshot.docChanges.isNotEmpty) forceRefreshSharedAlarms();
     }, onError: (error) {
       debugPrint('❌ Error in shared alarm listener: $error');
     });
@@ -623,16 +551,6 @@ class HomeController extends GetxController {
   }
   
   
-  Future<void> clearSharedAlarmCache() async {
-    try {
-      await alarmChannel.invokeMethod('clearSharedAlarmCache');
-      debugPrint('✅ Cleared native SharedPreferences shared alarm cache');
-    } catch (e) {
-      debugPrint('❌ Error clearing shared alarm cache: $e');
-  
-    }
-  }
-
   Future<DateTime?> scheduleNextAlarm({
     required bool shared,
     UserModel? user,
@@ -652,7 +570,6 @@ class HomeController extends GetxController {
           });
           if (shared) {
             lastScheduledAlarmOccurrence = null;
-            await clearSharedAlarmCache();
           } else {
             lastScheduledLocalAlarmOccurrence = null;
           }
@@ -697,11 +614,22 @@ class HomeController extends GetxController {
         lastRefreshTime = DateTime.now().millisecondsSinceEpoch;
         refreshTimer = false;
         // Each lookup arms its own Android slot as soon as it completes.
-        final scheduled = await Future.wait([
-          scheduleNextAlarm(shared: false),
-          scheduleNextAlarm(shared: true, user: userModel.value),
-        ]);
+        var failures = 0;
+        Future<DateTime?> refreshSlot(bool shared) async {
+          try {
+            return await scheduleNextAlarm(shared: shared, user: userModel.value);
+          } catch (e) {
+            failures++;
+            debugPrint('Alarm refresh failed (shared: $shared): $e');
+            return null;
+          }
+        }
+        final scheduled = await Future.wait([refreshSlot(false), refreshSlot(true)]);
         if (isClosed) return;
+        _delayTimer?.cancel();
+        if (failures > 0) {
+          _delayTimer = Timer(const Duration(seconds: 30), refreshUpcomingAlarms);
+        }
         final occurrences = scheduled.whereType<DateTime>().toList()..sort();
         final displayNow = DateTime.now();
         if (occurrences.isNotEmpty) {
@@ -715,7 +643,6 @@ class HomeController extends GetxController {
           
           // Cancel any existing timer to prevent leaks
           if (_timer.isActive) _timer.cancel();
-          if (_delayTimer != null && _delayTimer!.isActive) _delayTimer!.cancel();
           
           // Start a periodic timer that updates every 30 seconds and refreshes
           // selection once the displayed occurrence expires.
@@ -739,8 +666,7 @@ class HomeController extends GetxController {
         } else {
           // No valid alarms - stop any existing timer and show appropriate message
           if (_timer.isActive) _timer.cancel();
-          if (_delayTimer != null && _delayTimer!.isActive) _delayTimer!.cancel();
-          alarmTime.value = 'No upcoming alarms!';
+          alarmTime.value = failures > 0 ? 'Checking alarms…' : 'No upcoming alarms!';
           debugPrint('Set display to: No upcoming alarms!');
         }
         
@@ -812,6 +738,11 @@ class HomeController extends GetxController {
         'intervalToAlarm': intervalToAlarm,
         'triggerAtMillis': nextOccurrence.millisecondsSinceEpoch,
         'alarmTime': alarm.alarmTime,
+        if (isShared) 'personalOffsetMinutes': alarm.personalOffsetMinutes,
+        if (isShared) 'ringOn': alarm.ringOn,
+        if (isShared) 'alarmDate': alarm.alarmDate.trim(),
+        if (isShared && alarm.days.length == 7)
+          'baseDays': alarm.boolListToString(alarm.days),
         if (isShared && alarm.days.length == 7)
           'repeatDays': alarm.boolListToString(Utils.occurrenceDays(alarm)),
         'location': alarm.location,

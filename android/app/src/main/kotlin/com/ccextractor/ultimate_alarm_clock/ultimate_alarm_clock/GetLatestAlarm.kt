@@ -156,8 +156,38 @@ internal fun computeLocalAlarmIntervalMillis(
     return if (nextDif > -1L) nextDif else null
 }
 
-// Time-only pushes carry no date. Keep a dated alarm on its saved day and
-// re-evaluate weekday repeats, including edits that move today's time ahead.
+// A time-only push already includes the member's offset. Reconstruct the
+// calendar shift from that wall time, always starting from the owner's days.
+internal fun editedSharedSchedule(
+    time: String, baseDays: String, baseDate: String, ringOn: Boolean,
+    offsetMinutes: Int, now: Calendar
+): Pair<String, Long>? {
+    if (!Regex("""[01]{7}""").matches(baseDays) ||
+        !Regex("""(?:[01]?\d|2[0-3]):[0-5]\d""").matches(time)) return null
+    val minutes = time.substringBefore(':').toInt() * 60 + time.substringAfter(':').toInt()
+    val shift = -Math.floorDiv(minutes - offsetMinutes, 1440)
+    val index = Math.floorMod(-shift, 7)
+    val days = baseDays.drop(index) + baseDays.take(index)
+    val date = if (shift != 0 && baseDate.isNotBlank() && (ringOn || !days.contains('1'))) {
+        val format = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
+            timeZone = now.timeZone
+            isLenient = false
+        }
+        val calendar = now.clone() as Calendar
+        calendar.time = try {
+            format.parse(baseDate) ?: return null
+        } catch (_: java.text.ParseException) {
+            return null
+        }
+        calendar.add(Calendar.DAY_OF_MONTH, shift)
+        format.format(calendar.time)
+    } else baseDate
+    val interval = computeLocalAlarmIntervalMillis(time, days, date, if (ringOn) 1 else 0, now)
+        ?: return null
+    return days to interval
+}
+
+// Legacy caches have only the last occurrence and the member's repeat days.
 internal fun computeEditedSharedIntervalMillis(
     time: String, triggerAtMillis: Long, days: String, now: Calendar
 ): Long {

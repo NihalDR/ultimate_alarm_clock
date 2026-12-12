@@ -164,6 +164,14 @@ void main() {
       expect(model.mainAlarmTime, '08:00');
       expect(model.alarmTime, '07:40');
       expect(model.minutesSinceMidnight, 460);
+      final saved = AlarmModel.toMap(model);
+      expect(saved['alarmTime'], '08:00');
+      expect(saved['minutesSinceMidnight'], 480);
+      final reloaded = AlarmModel.fromDocumentSnapshot(
+        documentSnapshot: _FakeDocumentSnapshot('fs-99', saved),
+        user: user,
+      );
+      expect(reloaded.alarmTime, '07:40');
       expect(model.isSharedAlarmEnabled, isTrue);
       expect(model.days.first, isTrue);
     });
@@ -204,6 +212,7 @@ void main() {
         expect(beforeModel.alarmTime, '23:50');
         expect(beforeModel.minutesSinceMidnight, 1430);
         expect(beforeModel.personalOffsetMinutes, -20);
+        expect(AlarmModel.toMap(beforeModel)['alarmTime'], '00:10');
         expect(beforeModel.alarmDate, '2026-12-07');
         expect(beforeModel.days.first, isTrue);
 
@@ -230,6 +239,7 @@ void main() {
         expect(afterModel.alarmTime, '00:10');
         expect(afterModel.minutesSinceMidnight, 10);
         expect(afterModel.personalOffsetMinutes, 20);
+        expect(AlarmModel.toMap(afterModel)['alarmTime'], '23:50');
         expect(afterModel.days.last, isTrue);
       },
     );

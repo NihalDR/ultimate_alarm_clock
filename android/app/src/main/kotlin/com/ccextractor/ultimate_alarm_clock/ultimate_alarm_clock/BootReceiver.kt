@@ -213,27 +213,33 @@ class BootReceiver : BroadcastReceiver() {
 
     private fun rescheduleTimerAfterBoot(context: Context) {
         try {
-            val timerdbhelper = TimerDatabaseHelper(context)
-            val timerdb = timerdbhelper.readableDatabase
-            val time = getLatestTimer(timerdb)
-            timerdb.close()
-            var notificationManager =
-                context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val commonTimer = CommonTimerManager.getCommonTimer(object : TimerListener {
-                override fun onTick(millisUntilFinished: Long) {
-                    println(millisUntilFinished)
-                    showTimerNotification(millisUntilFinished, "Timer", context)
+            val appContext = context.applicationContext ?: context
+            val timerdbhelper = TimerDatabaseHelper(appContext)
+            val time = try {
+                timerdbhelper.readableDatabase.use { timerdb ->
+                    getLatestTimer(timerdb)
                 }
+            } finally {
+                timerdbhelper.close()
+            }
+            val notificationManager =
+                appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (time != null && time.second > 0L) {
+                val timerTitle = time.third.ifBlank { "Timer" }
+                val commonTimer = CommonTimerManager.getCommonTimer(object : TimerListener {
+                    override fun onTick(millisUntilFinished: Long) {
+                        showTimerNotification(millisUntilFinished, timerTitle, appContext)
+                    }
 
-                override fun onFinish() {
-                    notificationManager.cancel(1)
-                }
-            })
-            createNotificationChannel(context)
-
-            if (time != null) {
-                // Start or stop the timer based on your requirements
+                    override fun onFinish() {
+                        notificationManager.cancel(1)
+                    }
+                })
+                createNotificationChannel(appContext)
                 commonTimer.startTimer(time.second)
+            } else {
+                CommonTimerManager.stopCurrentTimer()
+                notificationManager.cancel(1)
             }
         } catch (e: Exception) {
             Log.e("BootReceiver", "❌ Error rescheduling timer after boot: ${e.message}")
@@ -256,18 +262,18 @@ class BootReceiver : BroadcastReceiver() {
 
 
     private fun showTimerNotification(milliseconds: Long, timerName: String, context: Context) {
-        var notificationManager =
+        val notificationManager =
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val deleteIntent = Intent(context, TimerNotification::class.java)
         deleteIntent.action = "com.ccextractor.ultimate_alarm_clock.STOP_TIMERNOTIF"
         val deletePendingIntent = PendingIntent.getBroadcast(
             context, 5, deleteIntent,
-            PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(context, TimerService.TIMER_CHANNEL_ID)
             .setSmallIcon(R.mipmap.launcher_icon)
-            .setContentText("$timerName")
-            .setContentText(formatDuration(milliseconds))
+            .setContentTitle(timerName.ifBlank { "Timer" })
+            .setContentText(formatTimerDuration(milliseconds))
             .setOnlyAlertOnce(true)
             .setDeleteIntent(deletePendingIntent)
             .build()
@@ -276,17 +282,5 @@ class BootReceiver : BroadcastReceiver() {
 
     private fun getWeatherConditions(weatherTypes: String): String {
         return weatherTypes
-    }
-
-    private fun formatDuration(milliseconds: Long): String {
-        val seconds = (milliseconds / 1000) % 60
-        val minutes = (milliseconds / (1000 * 60)) % 60
-        val hours = (milliseconds / (1000 * 60 * 60)) % 24
-
-        return if (hours > 0) {
-            String.format("%02d:%02d:%02d", hours, minutes, seconds)
-        } else {
-            String.format("%02d:%02d", minutes, seconds)
-        }
     }
 }

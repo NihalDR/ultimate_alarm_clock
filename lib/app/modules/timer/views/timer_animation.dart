@@ -31,6 +31,7 @@ class _TimerAnimatedCardState extends State<TimerAnimatedCard>
 
   Timer? _timerCounter;
   void startTimer() {
+    _timerCounter?.cancel();
     _timerCounter = Timer.periodic(Duration(seconds: 1), (timer) {
       print('${widget.timer.timerName}');
       if (widget.timer.timeElapsed < widget.timer.timerValue) {
@@ -46,7 +47,8 @@ class _TimerAnimatedCardState extends State<TimerAnimatedCard>
   }
 
   void stopTimer() {
-    _timerCounter!.cancel();
+    _timerCounter?.cancel();
+    _timerCounter = null;
   }
 
   @override
@@ -138,19 +140,28 @@ class _TimerAnimatedCardState extends State<TimerAnimatedCard>
                                 children: [
                                   IconButton(
                                     onPressed: () {
+                                      if (widget.timer.timeElapsed >=
+                                          widget.timer.timerValue) {
+                                        controller
+                                            .stopRinger(widget.timer.timerId);
+                                      }
+                                      final bool wasRunning =
+                                          widget.timer.isPaused == 0;
                                       setState(() {
-                                        if (_timerCounter != null &&
-                                            widget.timer.isPaused == 0) {
+                                        if (wasRunning) {
                                           stopTimer();
                                         }
                                         widget.timer.timeElapsed = 0;
-                                        IsarDb.updateTimerTick(widget.timer);
-                                        if (_timerCounter != null &&
+                                        widget.timer.startedOn =
+                                            DateTime.now().toString();
+                                      });
+                                      IsarDb.updateTimerTick(widget.timer)
+                                          .then((value) {
+                                        if (wasRunning &&
+                                            mounted &&
+                                            _timerCounter == null &&
                                             widget.timer.isPaused == 0) {
-                                          widget.timer.startedOn =
-                                              DateTime.now().toString();
-                                          IsarDb.updateTimerTick(widget.timer)
-                                              .then((value) => startTimer());
+                                          startTimer();
                                         }
                                       });
                                     },
@@ -202,28 +213,52 @@ class _TimerAnimatedCardState extends State<TimerAnimatedCard>
                                   children: [
                                     GestureDetector(
                                       onTap: () {
-                                        setState(() {
-                                          if (widget.timer.isPaused == 0) {
-                                            stopTimer();
-                                          } else {
-                                            startTimer();
-                                          }
-                                          widget.timer.isPaused =
-                                              widget.timer.isPaused == 0 ? 1 : 0;
-                                          IsarDb.updateTimerPauseStatus(widget.timer);
-                                        });
                                         if (widget.timer.timeElapsed >=
                                             widget.timer.timerValue) {
-                                          controller.stopRinger(widget.timer.timerId);
+                                          controller
+                                              .stopRinger(widget.timer.timerId);
+                                          stopTimer();
                                           setState(() {
                                             widget.timer.timeElapsed = 0;
-                                            IsarDb.updateTimerTick(widget.timer)
-                                                .then((value) =>
-                                                    IsarDb.updateTimerPauseStatus(
-                                                        widget.timer));
                                             widget.timer.isPaused = 1;
+                                            widget.timer.startedOn =
+                                                DateTime.now().toString();
                                           });
+                                          IsarDb.updateTimerPauseStatus(
+                                            widget.timer,
+                                          );
+                                          return;
                                         }
+                                        final bool willPause =
+                                            widget.timer.isPaused == 0;
+                                        setState(() {
+                                          if (willPause) {
+                                            stopTimer();
+                                            widget.timer.isPaused = 1;
+                                          } else {
+                                            final int maxElapsed =
+                                                widget.timer.timerValue > 0
+                                                    ? widget.timer.timerValue
+                                                    : 0;
+                                            final int clampedElapsed = widget
+                                                .timer.timeElapsed
+                                                .clamp(0, maxElapsed);
+                                            widget.timer.startedOn =
+                                                DateTime.now()
+                                                    .subtract(
+                                                      Duration(
+                                                        milliseconds:
+                                                            clampedElapsed,
+                                                      ),
+                                                    )
+                                                    .toString();
+                                            widget.timer.isPaused = 0;
+                                            startTimer();
+                                          }
+                                        });
+                                        IsarDb.updateTimerPauseStatus(
+                                          widget.timer,
+                                        );
                                       },
                                       child: Container(
                                         decoration: BoxDecoration(

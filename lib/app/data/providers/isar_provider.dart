@@ -746,7 +746,10 @@ class IsarDb {
     final sql = await IsarDb().getTimerSQLiteDatabase();
     await sql!.update(
       'timers',
-      {'timeElapsed': timer.timeElapsed},
+      {
+        'timeElapsed': timer.timeElapsed,
+        'startedOn': timer.startedOn,
+      },
       where: 'id = ?',
       whereArgs: [timer.timerId],
     );
@@ -780,7 +783,11 @@ class IsarDb {
     final sql = await IsarDb().getTimerSQLiteDatabase();
     await sql!.update(
       'timers',
-      {'isPaused': timer.isPaused},
+      {
+        'isPaused': timer.isPaused,
+        'timeElapsed': timer.timeElapsed,
+        'startedOn': timer.startedOn,
+      },
       where: 'id = ?',
       whereArgs: [timer.timerId],
     );

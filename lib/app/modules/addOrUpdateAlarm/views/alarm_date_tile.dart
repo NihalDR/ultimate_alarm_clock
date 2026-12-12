@@ -19,9 +19,17 @@ class AlarmDateTile extends StatelessWidget {
     
     return Obx(() => InkWell(
           onTap: () async {
-            await controller.datePicker(context);
-            if (controller.selectedDate.value != DateTime.now()) {
-              controller.repeatDays.value = [false, false, false, false, false, false, false];
+            final picked = await controller.datePicker(context);
+            if (picked) {
+              controller.repeatDays.value = [
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+              ];
             }
           },
           child: ListTile(

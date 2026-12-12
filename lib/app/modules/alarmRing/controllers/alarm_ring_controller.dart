@@ -76,8 +76,11 @@ class AlarmRingController extends GetxController {
         await FirestoreDb.getLatestAlarm(_userModel, _alarmRecord, true);
     
   
-    AlarmModel latestAlarm =
-        Utils.getFirstScheduledAlarm(isarLatestAlarm, firestoreLatestAlarm);
+    AlarmModel latestAlarm = Utils.getFirstScheduledAlarm(
+      isarLatestAlarm,
+      firestoreLatestAlarm,
+      treatCurrentMinuteAsPassed: true,
+    );
     
   
     if (latestAlarm.isSharedAlarmEnabled) {

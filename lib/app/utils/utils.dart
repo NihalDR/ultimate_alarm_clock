@@ -127,6 +127,43 @@ class Utils {
     return DateTime(year,month,day);
   }
 
+  static DateTime? tryParseAlarmDate(String date) {
+    final trimmed = date.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+
+    final dateToken = trimmed.split(RegExp(r'[\sT]+')).first;
+    final parts = dateToken.split('-');
+    if (parts.length == 3) {
+      final year = int.tryParse(parts[0]);
+      final month = int.tryParse(parts[1]);
+      final day = int.tryParse(parts[2]);
+      if (year != null &&
+          month != null &&
+          day != null &&
+          month >= 1 &&
+          month <= 12 &&
+          day >= 1 &&
+          day <= 31) {
+        final candidate = DateTime(year, month, day);
+        if (candidate.year == year &&
+            candidate.month == month &&
+            candidate.day == day) {
+          return candidate;
+        }
+      }
+      return null;
+    }
+
+    final parsedIso = DateTime.tryParse(trimmed);
+    if (parsedIso != null) {
+      return DateTime(parsedIso.year, parsedIso.month, parsedIso.day);
+    }
+
+    return null;
+  }
+
   static DateTime? stringToDateTime(String timeString) {
     try {
       final parts = timeString.split(':');
@@ -302,113 +339,82 @@ class Utils {
 
   // Cache for timeUntilAlarm calculations
   static Map<String, _TimeUntilAlarmCache> _timeUntilAlarmCache = {};
+  static DateTime Function()? _clockOverride;
+
+  @visibleForTesting
+  static void setClockForTesting(DateTime Function()? clock) {
+    _clockOverride = clock;
+  }
 
   // Method to clear the time calculation cache
   static void clearTimeUntilAlarmCache() {
     _timeUntilAlarmCache.clear();
   }
 
-  static String timeUntilAlarm(TimeOfDay alarmTime, List<bool> days, [DateTime? alarmDate]) {
-    final now = DateTime.now();
-    
+  static String formatDurationUntil(DateTime target, {DateTime? now}) {
+    final current = now ?? DateTime.now();
+    final diff = target.difference(current);
+    return _formatDuration(diff.isNegative ? Duration.zero : diff);
+  }
+
+  static String timeUntilAlarm(
+    TimeOfDay alarmTime,
+    List<bool> days, [
+    DateTime? alarmDate,
+    bool ringOn = false,
+    DateTime? nowOverride,
+  ]) {
+    final now = nowOverride ?? (_clockOverride ?? DateTime.now)();
+
     // Create cache key based on alarm parameters
     final alarmDateKey = alarmDate != null
         ? '${alarmDate.year}-${alarmDate.month}-${alarmDate.day}'
         : 'none';
-    final cacheKey = '${alarmTime.hour}:${alarmTime.minute}_${days.join('')}_$alarmDateKey';
-    
+    final cacheKey = '${alarmTime.hour}:${alarmTime.minute}_'
+        '${days.join('')}_${alarmDateKey}_$ringOn';
+
     // Check if we have cached data and if it's still valid (less than 1 minute old)
-    if (_timeUntilAlarmCache.containsKey(cacheKey)) {
+    if (nowOverride == null && _timeUntilAlarmCache.containsKey(cacheKey)) {
       final cachedData = _timeUntilAlarmCache[cacheKey]!;
-      if (now.difference(cachedData.timestamp).inSeconds < 60) {
+      final cacheAgeSeconds = now.difference(cachedData.timestamp).inSeconds;
+      if (cacheAgeSeconds >= 0 &&
+          cacheAgeSeconds < 60 &&
+          now.isBefore(cachedData.nextAlarmTime)) {
         // Recalculate only the duration from the cached next alarm time
         final duration = cachedData.nextAlarmTime.difference(now);
         return _formatDuration(duration);
       }
     }
-    
-    final todayAlarm = DateTime(
+
+    final alarmMinutes = timeOfDayToInt(alarmTime);
+    final daysUntil = _daysUntilNextOccurrenceForValues(
+      alarmMinutes,
+      days,
+      alarmDate != null
+          ? DateTime(alarmDate.year, alarmDate.month, alarmDate.day)
+          : null,
+      ringOn,
+      now,
+      treatCurrentMinuteAsPassed: true,
+    );
+    final nextAlarmTime = DateTime(
       now.year,
       now.month,
-      now.day,
+      now.day + daysUntil,
       alarmTime.hour,
       alarmTime.minute,
     );
 
-    DateTime nextAlarmTime;
-
-    // Date-specific alarm takes precedence when set in the future.
-    if (alarmDate != null) {
-      final dateOnly = DateTime(alarmDate.year, alarmDate.month, alarmDate.day);
-      final todayOnly = DateTime(now.year, now.month, now.day);
-      if (dateOnly.isAfter(todayOnly)) {
-        nextAlarmTime = DateTime(
-          alarmDate.year,
-          alarmDate.month,
-          alarmDate.day,
-          alarmTime.hour,
-          alarmTime.minute,
-        );
-
-        _timeUntilAlarmCache[cacheKey] = _TimeUntilAlarmCache(
-          nextAlarmTime: nextAlarmTime,
-          timestamp: now,
-        );
-
-        return _formatDuration(nextAlarmTime.difference(now));
-      }
+    // Cache the result when using wall-clock time
+    if (nowOverride == null) {
+      _timeUntilAlarmCache[cacheKey] = _TimeUntilAlarmCache(
+        nextAlarmTime: nextAlarmTime,
+        timestamp: now,
+      );
     }
-
-    // Optimized alarm calculation
-    if (days.every((day) => !day)) {
-      // One-time alarm
-      nextAlarmTime = now.isBefore(todayAlarm) ? todayAlarm : todayAlarm.add(const Duration(days: 1));
-    } else if (days.every((day) => day)) {
-      // Daily alarm  
-      nextAlarmTime = now.isBefore(todayAlarm) ? todayAlarm : todayAlarm.add(const Duration(days: 1));
-    } else {
-      // Weekly alarm - optimized logic
-      final currentDayIndex = now.weekday - 1;
-      
-      if (days[currentDayIndex] && now.isBefore(todayAlarm)) {
-        // Today is a repeat day and alarm hasn't passed
-        nextAlarmTime = todayAlarm;
-      } else {
-        // Find next occurrence - improved algorithm
-        int daysToAdd = 1;
-        bool found = false;
-
-        for (int i = 1; i <= 7; i++) {
-          int nextDayIndex = (currentDayIndex + i) % 7;
-          if (days[nextDayIndex]) {
-            daysToAdd = i;
-            found = true;
-            break;
-          }
-        }
-        
-        if (!found) {
-          return 'No upcoming alarms';
-        }
-        
-        nextAlarmTime = DateTime(
-          now.year,
-          now.month,
-          now.day + daysToAdd,
-          alarmTime.hour,
-          alarmTime.minute,
-        );
-      }
-    }
-
-    // Cache the result
-    _timeUntilAlarmCache[cacheKey] = _TimeUntilAlarmCache(
-      nextAlarmTime: nextAlarmTime,
-      timestamp: now,
-    );
 
     final duration = nextAlarmTime.difference(now);
-    return _formatDuration(duration);
+    return _formatDuration(duration.isNegative ? Duration.zero : duration);
   }
 
   // Optimized duration formatting with caching
@@ -493,59 +499,392 @@ class Utils {
     }
   }
 
+  static DateTime _occurrenceForDayOffset(
+    DateTime referenceTime,
+    int dayOffset,
+    int alarmHour,
+    int alarmMinute,
+  ) {
+    return DateTime(
+      referenceTime.year,
+      referenceTime.month,
+      referenceTime.day + dayOffset,
+      alarmHour,
+      alarmMinute,
+    );
+  }
+
+  static bool _isCandidateOccurrenceUpcoming(
+    DateTime candidate,
+    DateTime currentTime, {
+    required bool treatCurrentMinuteAsPassed,
+  }) {
+    final currentMinute = DateTime(
+      currentTime.year,
+      currentTime.month,
+      currentTime.day,
+      currentTime.hour,
+      currentTime.minute,
+    );
+    if (treatCurrentMinuteAsPassed) {
+      return candidate.isAfter(currentTime) &&
+          candidate.isAfter(currentMinute);
+    }
+    return !candidate.isBefore(currentMinute);
+  }
+
+  static int _daysUntilNextOccurrenceForValues(
+    int minutesSinceMidnight,
+    List<bool> days,
+    DateTime? parsedDate,
+    bool ringOn,
+    DateTime currentTime, {
+    required bool treatCurrentMinuteAsPassed,
+  }) {
+    final normalizedMinutes =
+        minutesSinceMidnight >= 0 ? minutesSinceMidnight : 0;
+    final alarmHour = normalizedMinutes ~/ 60;
+    final alarmMinute = normalizedMinutes % 60;
+    final hasRepeatDays = days.any((day) => day);
+
+    // Date-specific alarms (set via Ring On or an undated repeat-free future
+    // alarmDate) take precedence before applying daily/weekly wraparound.
+    if (parsedDate != null) {
+      final todayUtc = DateTime.utc(
+        currentTime.year,
+        currentTime.month,
+        currentTime.day,
+      );
+      final alarmDateUtc = DateTime.utc(
+        parsedDate.year,
+        parsedDate.month,
+        parsedDate.day,
+      );
+      final dateDaysDiff = alarmDateUtc.difference(todayUtc).inDays;
+
+      if (dateDaysDiff > 0 && (ringOn || !hasRepeatDays)) {
+        return dateDaysDiff;
+      }
+
+      if (dateDaysDiff == 0 && ringOn) {
+        final todayCandidate = _occurrenceForDayOffset(
+          currentTime,
+          0,
+          alarmHour,
+          alarmMinute,
+        );
+        if (_isCandidateOccurrenceUpcoming(
+          todayCandidate,
+          currentTime,
+          treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+        )) {
+          return 0;
+        }
+      }
+    }
+
+    // One-time or daily alarm
+    if (!hasRepeatDays || days.every((day) => day)) {
+      final todayCandidate = _occurrenceForDayOffset(
+        currentTime,
+        0,
+        alarmHour,
+        alarmMinute,
+      );
+      if (_isCandidateOccurrenceUpcoming(
+        todayCandidate,
+        currentTime,
+        treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+      )) {
+        return 0;
+      }
+      return 1;
+    }
+
+    final currentDay = currentTime.weekday - 1; // Monday is 0
+    final dayCount = days.length;
+
+    // Walk from today through the same weekday next week so an alarm that has
+    // already passed today advances to its next enabled repeat day.
+    for (int i = 0; i <= dayCount; i++) {
+      final dayIndex = (currentDay + i) % dayCount;
+      if (days[dayIndex]) {
+        final candidate = _occurrenceForDayOffset(
+          currentTime,
+          i,
+          alarmHour,
+          alarmMinute,
+        );
+        if (_isCandidateOccurrenceUpcoming(
+          candidate,
+          currentTime,
+          treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+        )) {
+          return i;
+        }
+      }
+    }
+
+    return 1;
+  }
+
+  /// Returns the number of minutes until [alarm] next rings relative to [now].
+  ///
+  /// When [treatCurrentMinuteAsPassed] is `true`, an alarm matching the current
+  /// minute is deferred to its next occurrence instead of returning `0`.
+  static int getMinutesUntilNextOccurrence(
+    AlarmModel alarm, {
+    DateTime? now,
+    bool treatCurrentMinuteAsPassed = false,
+  }) {
+    final currentTime = now ?? DateTime.now();
+    final nextOccurrence = getNextOccurrenceDateTime(
+      alarm,
+      now: currentTime,
+      treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+    );
+    final currentMinute = DateTime(
+      currentTime.year,
+      currentTime.month,
+      currentTime.day,
+      currentTime.hour,
+      currentTime.minute,
+    );
+
+    return nextOccurrence.difference(currentMinute).inMinutes;
+  }
+
+  // Offsets are wall-clock minutes, not elapsed time across a DST change.
+  // The model already contains the member's time; shift only the calendar.
+  static int _dayShift(AlarmModel alarm) {
+    final base = alarm.minutesSinceMidnight - alarm.personalOffsetMinutes;
+    return ((base % Duration.minutesPerDay) - base) ~/ Duration.minutesPerDay;
+  }
+
+  static List<bool> occurrenceDays(AlarmModel alarm) {
+    final shift = _dayShift(alarm);
+    if (shift == 0 || alarm.days.length != 7) return alarm.days;
+    return List.generate(7, (i) => alarm.days[(i - shift) % 7]);
+  }
+
+  static DateTime? _occurrenceDate(AlarmModel alarm) {
+    final date = tryParseAlarmDate(alarm.alarmDate);
+    if (date == null) return null;
+    return DateTime(date.year, date.month, date.day + _dayShift(alarm));
+  }
+
+  /// Returns the local [DateTime] of [alarm]'s next scheduled occurrence.
+  static DateTime getNextOccurrenceDateTime(
+    AlarmModel alarm, {
+    DateTime? now,
+    bool treatCurrentMinuteAsPassed = false,
+  }) {
+    final currentTime = now ?? DateTime.now();
+    final normalizedMinutes =
+        alarm.minutesSinceMidnight >= 0 ? alarm.minutesSinceMidnight : 0;
+    final daysUntil = _daysUntilNextOccurrenceForValues(
+      normalizedMinutes,
+      occurrenceDays(alarm),
+      _occurrenceDate(alarm),
+      alarm.ringOn,
+      currentTime,
+      treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+    );
+
+    return _occurrenceForDayOffset(
+      currentTime,
+      daysUntil,
+      normalizedMinutes ~/ 60,
+      normalizedMinutes % 60,
+    );
+  }
+
+  /// Returns the formatted countdown string until [alarm]'s next occurrence.
+  ///
+  /// Uses [getNextOccurrenceDateTime] so the countdown always matches the
+  /// occurrence selected for sorting and native scheduling.
+  static String timeUntilNextOccurrence(
+    AlarmModel alarm, {
+    DateTime? now,
+    bool treatCurrentMinuteAsPassed = false,
+  }) {
+    final currentTime = now ?? DateTime.now();
+    final nextOccurrence = getNextOccurrenceDateTime(
+      alarm,
+      now: currentTime,
+      treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+    );
+    final difference = nextOccurrence.difference(currentTime);
+    return _formatDuration(
+      difference.isNegative ? Duration.zero : difference,
+    );
+  }
+
+  static Duration? _elapsedSinceRecentOccurrence(
+    AlarmModel alarm,
+    DateTime currentTime, {
+    int maxLookbackMinutes = 60,
+  }) {
+    if (alarm.minutesSinceMidnight < 0) {
+      return null;
+    }
+
+    final days = occurrenceDays(alarm);
+    final hasRepeatDays = days.any((day) => day);
+    final parsedDate = _occurrenceDate(alarm);
+    final alarmHour = alarm.minutesSinceMidnight ~/ 60;
+    final alarmMinute = alarm.minutesSinceMidnight % 60;
+    final maxLookback = Duration(minutes: maxLookbackMinutes);
+
+    for (int dayOffset = 0; dayOffset <= 1; dayOffset++) {
+      final candidateOccurrence = DateTime(
+        currentTime.year,
+        currentTime.month,
+        currentTime.day - dayOffset,
+        alarmHour,
+        alarmMinute,
+      );
+      final elapsed = currentTime.difference(candidateOccurrence);
+      if (elapsed.isNegative || elapsed > maxLookback) {
+        continue;
+      }
+
+      bool isRingOnDateMatch = false;
+      if (parsedDate != null) {
+        final candidateUtc = DateTime.utc(
+          candidateOccurrence.year,
+          candidateOccurrence.month,
+          candidateOccurrence.day,
+        );
+        final parsedUtc = DateTime.utc(
+          parsedDate.year,
+          parsedDate.month,
+          parsedDate.day,
+        );
+        if ((alarm.ringOn || !hasRepeatDays) &&
+            parsedUtc.isAfter(candidateUtc)) {
+          continue;
+        }
+        isRingOnDateMatch = alarm.ringOn && candidateUtc == parsedUtc;
+      }
+
+      if (hasRepeatDays && !isRingOnDateMatch) {
+        final dayIndex = candidateOccurrence.weekday - 1;
+        if (dayIndex >= days.length || !days[dayIndex]) {
+          continue;
+        }
+      }
+
+      return elapsed;
+    }
+
+    return null;
+  }
+
+  /// Selects the next scheduled alarm ([wantNextAlarm] = `true`) or the
+  /// currently ringing alarm ([wantNextAlarm] = `false`) from [alarms].
+  ///
+  /// When resolving the currently ringing alarm, [triggeredAlarmId] takes
+  /// precedence so delayed startups still match the fired alarm and return
+  /// a disabled sentinel if that alarm is no longer active.
+  static AlarmModel selectLatestAlarm(
+    List<AlarmModel> alarms,
+    AlarmModel fallbackRecord, {
+    required bool wantNextAlarm,
+    String? triggeredAlarmId,
+    DateTime? now,
+  }) {
+    final activeAlarms = alarms
+        .where((alarm) => alarm.isEnabled && alarm.minutesSinceMidnight >= 0)
+        .toList();
+
+    if (activeAlarms.isEmpty) {
+      fallbackRecord.minutesSinceMidnight = -1;
+      fallbackRecord.isEnabled = false;
+      return fallbackRecord;
+    }
+
+    final currentTime = now ?? DateTime.now();
+
+    if (!wantNextAlarm &&
+        triggeredAlarmId != null &&
+        triggeredAlarmId.isNotEmpty) {
+      for (final alarm in activeAlarms) {
+        if (alarm.alarmID == triggeredAlarmId ||
+            alarm.firestoreId == triggeredAlarmId) {
+          return alarm;
+        }
+      }
+      fallbackRecord.minutesSinceMidnight = -1;
+      fallbackRecord.isEnabled = false;
+      return fallbackRecord;
+    }
+
+    if (!wantNextAlarm) {
+      AlarmModel? mostRecentTriggered;
+      Duration? smallestElapsed;
+      for (final alarm in activeAlarms) {
+        final elapsed = _elapsedSinceRecentOccurrence(alarm, currentTime);
+        if (elapsed != null &&
+            (smallestElapsed == null || elapsed < smallestElapsed)) {
+          smallestElapsed = elapsed;
+          mostRecentTriggered = alarm;
+        }
+      }
+      if (mostRecentTriggered != null) {
+        return mostRecentTriggered;
+      }
+    }
+
+    return activeAlarms.reduce((a, b) {
+      final aTimeUntilNextAlarm = getMinutesUntilNextOccurrence(
+        a,
+        now: currentTime,
+        treatCurrentMinuteAsPassed: wantNextAlarm,
+      );
+      final bTimeUntilNextAlarm = getMinutesUntilNextOccurrence(
+        b,
+        now: currentTime,
+        treatCurrentMinuteAsPassed: wantNextAlarm,
+      );
+
+      return aTimeUntilNextAlarm < bTimeUntilNextAlarm ? a : b;
+    });
+  }
+
   static AlarmModel getFirstScheduledAlarm(
     AlarmModel alarm1,
-    AlarmModel alarm2,
-  ) {
+    AlarmModel alarm2, {
+    DateTime? now,
+    bool treatCurrentMinuteAsPassed = false,
+  }) {
+    final alarm1HasTime = alarm1.minutesSinceMidnight >= 0;
+    final alarm2HasTime = alarm2.minutesSinceMidnight >= 0;
+    if (alarm1HasTime != alarm2HasTime) {
+      return alarm1HasTime ? alarm1 : alarm2;
+    }
+    if (!alarm1HasTime && !alarm2HasTime) {
+      return alarm1;
+    }
+
     // Compare the isEnabled property for each alarm
     if (alarm1.isEnabled != alarm2.isEnabled) {
       return alarm1.isEnabled ? alarm1 : alarm2;
     }
 
-    // Get the current time
-    final now = DateTime.now();
-    final currentTimeInMinutes = now.hour * 60 + now.minute;
-    final currentDay = now.weekday - 1; // Monday is 0
-
-    num timeUntilNextOccurrence(AlarmModel alarm) {
-      // Check if the alarm is a one-time alarm
-      if (alarm.days.every((day) => !day)) {
-        int timeUntilNextAlarm =
-            alarm.minutesSinceMidnight - currentTimeInMinutes;
-        if (timeUntilNextAlarm < 0) {
-          // Schedule the alarm for the next day
-          timeUntilNextAlarm += 24 * 60;
-        }
-        return timeUntilNextAlarm;
-      }
-
-      // Check if the alarm repeats every day
-      if (alarm.days.every((day) => day)) {
-        int timeUntilNextAlarm =
-            alarm.minutesSinceMidnight - currentTimeInMinutes;
-        return timeUntilNextAlarm < 0
-            ? timeUntilNextAlarm + 24 * 60
-            : timeUntilNextAlarm;
-      }
-
-      // Calculate the time until the next occurrence for repeatable alarms
-      int dayDifference =
-          alarm.days.indexWhere((day) => day, currentDay) - currentDay;
-      if (dayDifference < 0) {
-        dayDifference += 7;
-      }
-      int timeUntilNextDay = dayDifference * 24 * 60;
-      int timeUntilNextAlarm =
-          alarm.minutesSinceMidnight - currentTimeInMinutes;
-      if (timeUntilNextAlarm < 0) {
-        timeUntilNextAlarm += 24 * 60;
-        timeUntilNextDay += 24 * 60;
-      }
-      return timeUntilNextDay + timeUntilNextAlarm;
-    }
+    final currentTime = now ?? DateTime.now();
 
     // Compare the time until the next occurrence for each alarm
-    return timeUntilNextOccurrence(alarm1) < timeUntilNextOccurrence(alarm2)
+    return getMinutesUntilNextOccurrence(
+              alarm1,
+              now: currentTime,
+              treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+            ) <
+            getMinutesUntilNextOccurrence(
+              alarm2,
+              now: currentTime,
+              treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
+            )
         ? alarm1
         : alarm2;
   }

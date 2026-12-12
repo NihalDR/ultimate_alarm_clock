@@ -976,13 +976,14 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                               (await Permission
                                   .ignoreBatteryOptimizations.isGranted)) {
                             if (!controller.homeController.isProfile.value) {
+                              final localTime = controller.getTimezoneAwareAlarmTime();
                               if (controller.userModel.value != null) {
                                 controller.userOffsetDetails.value = {
                                   'userId': controller.userId.value,
                                   'offsettedTime': Utils.timeOfDayToString(
                                     TimeOfDay.fromDateTime(
                                       Utils.calculateOffsetAlarmTime(
-                                        controller.selectedTime.value,
+                                        localTime,
                                         controller.isOffsetBefore.value,
                                         controller.offsetDuration.value,
                                       ),
@@ -1020,9 +1021,7 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                     controller.activityInterval.value * 60000,
                                 days: controller.repeatDays.toList(),
                                 alarmTime: Utils.timeOfDayToString(
-                                  TimeOfDay.fromDateTime(
-                                    controller.selectedTime.value,
-                                  ),
+                                  TimeOfDay.fromDateTime(localTime),
                                 ),
                                 mainAlarmTime: Utils.timeOfDayToString(
                                   TimeOfDay.fromDateTime(
@@ -1031,14 +1030,12 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                 ),
                                 intervalToAlarm: Utils.getMillisecondsToAlarm(
                                   DateTime.now(),
-                                  controller.selectedTime.value,
+                                  localTime,
                                 ),
                                 isActivityEnabled:
                                     controller.isActivityenabled.value,
                                 minutesSinceMidnight: Utils.timeOfDayToInt(
-                                  TimeOfDay.fromDateTime(
-                                    controller.selectedTime.value,
-                                  ),
+                                  TimeOfDay.fromDateTime(localTime),
                                 ),
                                 isLocationEnabled:
                                     controller.isLocationEnabled.value,

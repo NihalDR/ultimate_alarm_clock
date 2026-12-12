@@ -501,9 +501,10 @@ class NotificationsView extends GetView<NotificationsController> {
                           );
                           debugPrint('🔄 Loading dialog shown');
                           
+                          String message = 'Shared profile added successfully';
                           if (isAlarm) {
                             debugPrint('🔔 Accepting shared alarm...');
-                            await controller.acceptSharedALarm(
+                            message = await controller.acceptSharedALarm(
                               notification['owner'],
                               notification['AlarmName'],
                             );
@@ -527,8 +528,8 @@ class NotificationsView extends GetView<NotificationsController> {
                           
                           debugPrint('🎉 Showing success snackbar');
                           Get.snackbar(
-                            'Success!',
-                            'Shared ${isAlarm ? 'alarm' : 'profile'} added successfully',
+                            isAlarm ? 'Shared alarm accepted' : 'Success!',
+                            message,
                             backgroundColor: kprimaryColor.withOpacity(0.1),
                             colorText: kprimaryColor,
                             snackPosition: SnackPosition.TOP,

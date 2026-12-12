@@ -72,6 +72,8 @@ class AlarmModel {
   late int smartControlCombinationType;
   @ignore
   List<Map>? offsetDetails;
+  @ignore
+  int personalOffsetMinutes = 0;
 
   AlarmModel(
       {required this.alarmTime,
@@ -146,6 +148,7 @@ class AlarmModel {
     // Making sure the alarms work with the offsets
     isSharedAlarmEnabled = _asBool(data['isSharedAlarmEnabled'], false);
     offsetDetails = _asOffsetDetailsList(data['offsetDetails']);
+    personalOffsetMinutes = 0;
 
     if (isSharedAlarmEnabled && user != null) {
       final baseAlarmTime = _nonEmptyAlarmTime(data['alarmTime']);
@@ -164,9 +167,18 @@ class AlarmModel {
         if (matchingOffsets.isNotEmpty) {
           final userOffset = matchingOffsets.first;
           final offsetDuration = _asInt(userOffset['offsetDuration'], 0);
+          final isOffsetBefore = _asBool(userOffset['isOffsetBefore'], true);
+          final signedOffset =
+              isOffsetBefore ? -offsetDuration.abs() : offsetDuration.abs();
+          final baseMinutes = _safeMinutesSinceMidnight(null, baseAlarmTime);
+          final computedMinutes =
+              (baseMinutes + signedOffset) % Duration.minutesPerDay;
+          final computedTime =
+              '${(computedMinutes ~/ 60).toString().padLeft(2, '0')}:'
+              '${(computedMinutes % 60).toString().padLeft(2, '0')}';
           final offsettedTime = _asString(
             userOffset['offsettedTime'],
-            baseAlarmTime,
+            computedTime,
           );
           final effectiveTime = _nonEmptyAlarmTime(
             offsetDuration != 0 ? offsettedTime : baseAlarmTime,
@@ -177,6 +189,9 @@ class AlarmModel {
             null,
             effectiveTime,
           );
+          if (signedOffset != 0 && minutesSinceMidnight == computedMinutes) {
+            personalOffsetMinutes = signedOffset;
+          }
         }
       }
     } else {

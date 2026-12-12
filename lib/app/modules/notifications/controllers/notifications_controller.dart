@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 
 import '../../../data/models/alarm_model.dart';
 import '../../../data/models/profile_model.dart';
@@ -133,20 +134,33 @@ class NotificationsController extends GetxController {
       });
       
       // Update the home controller's shared alarm cache
-      await homeController.updateSharedAlarmCache(alarm, intervalToAlarm);
-      
+      await homeController.updateSharedAlarmCache(
+        alarm,
+        intervalToAlarm,
+        triggerAtMillis: nextOccurrence.millisecondsSinceEpoch,
+      );
+
       // Update tracking in home controller
       homeController.lastScheduledAlarmId = alarm.firestoreId ?? '';
       homeController.lastScheduledAlarmTime = alarmTimeOfDay;
       homeController.lastScheduledAlarmOccurrence = nextOccurrence;
       homeController.lastScheduledAlarmIsShared = true;
-      
+
       debugPrint('✅ Successfully scheduled accepted shared alarm: ${alarm.alarmTime}');
-      
+
+      final isSameDay = nextOccurrence.year == nowDateTime.year &&
+          nextOccurrence.month == nowDateTime.month &&
+          nextOccurrence.day == nowDateTime.day;
+      final confirmationText = isSameDay
+          ? 'The alarm will ring at ${alarm.alarmTime}'
+          : 'The alarm will ring on '
+              '${DateFormat('EEE, MMM d').format(nextOccurrence)} '
+              'at ${alarm.alarmTime}';
+
       // Show confirmation to user
       Get.snackbar(
         'Shared Alarm Accepted! 🔔',
-        'The alarm will ring at ${alarm.alarmTime}',
+        confirmationText,
         snackPosition: SnackPosition.TOP,
         backgroundColor: Colors.green.withOpacity(0.9),
         colorText: Colors.white,

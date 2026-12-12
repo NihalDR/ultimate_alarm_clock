@@ -138,7 +138,6 @@ class AddOrUpdateAlarmController extends GetxController {
   final isTimePicker = false.obs;
   final isAM = true.obs;
   int? _previousDisplayHour;
-  bool _isSelectedTimeInTargetTimezone = true;
 
   Future<List<UserModel?>> fetchUserDetailsForSharedUsers() async {
     List<UserModel?> userDetails = [];
@@ -280,7 +279,6 @@ class AddOrUpdateAlarmController extends GetxController {
     if (!enabled) {
       selectedTimezoneId.value = deviceTimezoneId.value;
       targetTimezoneOffset.value = 0;
-      _isSelectedTimeInTargetTimezone = false;
     } else {
       updateTimezoneOffset();
       if (selectedTimezoneId.value.isNotEmpty) {
@@ -356,7 +354,6 @@ class AddOrUpdateAlarmController extends GetxController {
         targetHour,
         targetMinute,
       );
-      _isSelectedTimeInTargetTimezone = true;
       
       // Update the time picker display
       hours.value = targetHour;
@@ -405,19 +402,8 @@ class AddOrUpdateAlarmController extends GetxController {
   }
 
   void _refreshTimeToAlarm({DateTime? time, DateTime? date}) {
-    final DateTime effectiveTime;
-    if (time != null) {
-      effectiveTime = time;
-    } else if (_isSelectedTimeInTargetTimezone &&
-        isTimezoneEnabled.value &&
-        selectedTimezoneId.value.isNotEmpty) {
-      effectiveTime = getTimezoneAwareAlarmTime();
-    } else {
-      effectiveTime = selectedTime.value;
-    }
-
     timeToAlarm.value = Utils.timeUntilAlarm(
-      TimeOfDay.fromDateTime(effectiveTime),
+      TimeOfDay.fromDateTime(time ?? selectedTime.value),
       repeatDays,
       date ?? selectedDate.value,
       isFutureDate.value,
@@ -425,7 +411,16 @@ class AddOrUpdateAlarmController extends GetxController {
   }
 
   void updateAlarmTimeForTimezone() {
-    _refreshTimeToAlarm();
+    final DateTime effectiveTime =
+        (isTimezoneEnabled.value && selectedTimezoneId.value.isNotEmpty)
+            ? getTimezoneAwareAlarmTime()
+            : selectedTime.value;
+    timeToAlarm.value = Utils.timeUntilAlarm(
+      TimeOfDay.fromDateTime(effectiveTime),
+      repeatDays,
+      selectedDate.value,
+      isFutureDate.value,
+    );
   }
 
   String getFormattedTimezoneTime() {
@@ -455,9 +450,7 @@ class AddOrUpdateAlarmController extends GetxController {
   }
 
   DateTime getTimezoneAwareAlarmTime() {
-    if (!_isSelectedTimeInTargetTimezone ||
-        !isTimezoneEnabled.value ||
-        selectedTimezoneId.value.isEmpty) {
+    if (!isTimezoneEnabled.value || selectedTimezoneId.value.isEmpty) {
       return selectedTime.value;
     }
 
@@ -1127,7 +1120,6 @@ class AddOrUpdateAlarmController extends GetxController {
     });
 
     if (Get.arguments != null || homeController.isProfile.value) {
-      _isSelectedTimeInTargetTimezone = false;
       final parsedAlarmDate = Utils.tryParseAlarmDate(
         alarmRecord.value.alarmDate,
       );

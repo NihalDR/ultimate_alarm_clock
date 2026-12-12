@@ -20,7 +20,7 @@ class AlarmDateTile extends StatelessWidget {
     return Obx(() => InkWell(
           onTap: () async {
             final picked = await controller.datePicker(context);
-            if (picked && controller.isFutureDate.value) {
+            if (picked) {
               controller.repeatDays.value = [
                 false,
                 false,

@@ -578,7 +578,11 @@ class HomeController extends GetxController {
                 clearAlarmTracking(updatedAlarm.firestoreId ?? '', true);
                 
 
-                updateSharedAlarmCache(updatedAlarm, intervalToAlarm);
+                updateSharedAlarmCache(
+                  updatedAlarm,
+                  intervalToAlarm,
+                  triggerAtMillis: nextOccurrence.millisecondsSinceEpoch,
+                );
                 
                 debugPrint('✅ Automatically updated shared alarm to new time: ${updatedAlarm.alarmTime}');
                 
@@ -643,6 +647,7 @@ class HomeController extends GetxController {
       
       
       AlarmModel? latestSharedAlarm;
+      DateTime? latestSharedOccurrence;
       int shortestInterval = -1;
       final now = DateTime.now();
       
@@ -668,6 +673,7 @@ class HomeController extends GetxController {
       
           if (intervalToAlarm > 0 && (shortestInterval == -1 || intervalToAlarm < shortestInterval)) {
             latestSharedAlarm = alarm;
+            latestSharedOccurrence = nextOccurrence;
             shortestInterval = intervalToAlarm;
             debugPrint('✅ This is now the closest alarm to ring');
           }
@@ -680,7 +686,11 @@ class HomeController extends GetxController {
         debugPrint('🎯 Selected shared alarm: ${latestSharedAlarm.alarmTime} (ID: ${latestSharedAlarm.firestoreId})');
         
       
-        await updateSharedAlarmCache(latestSharedAlarm, shortestInterval);
+        await updateSharedAlarmCache(
+          latestSharedAlarm,
+          shortestInterval,
+          triggerAtMillis: latestSharedOccurrence?.millisecondsSinceEpoch,
+        );
         debugPrint('✅ Updated shared alarm cache with latest data: ${latestSharedAlarm.alarmTime}');
         
       
@@ -697,13 +707,19 @@ class HomeController extends GetxController {
   }
   
   
-  Future<void> updateSharedAlarmCache(AlarmModel sharedAlarm, int intervalToAlarm) async {
+  Future<void> updateSharedAlarmCache(
+    AlarmModel sharedAlarm,
+    int intervalToAlarm, {
+    int? triggerAtMillis,
+  }) async {
     try {
-  
+      final resolvedTriggerAtMs = triggerAtMillis ??
+          (DateTime.now().millisecondsSinceEpoch + intervalToAlarm);
       await alarmChannel.invokeMethod('updateSharedAlarmCache', {
         'alarmTime': sharedAlarm.alarmTime,
         'alarmID': sharedAlarm.firestoreId ?? '',
         'intervalToAlarm': intervalToAlarm,
+        'triggerAtMillis': resolvedTriggerAtMs,
         'isActivityEnabled': sharedAlarm.isActivityEnabled,
         'isLocationEnabled': sharedAlarm.isLocationEnabled,
         'location': sharedAlarm.location,
@@ -728,6 +744,43 @@ class HomeController extends GetxController {
       debugPrint('❌ Error clearing shared alarm cache: $e');
   
     }
+  }
+
+  Future<bool> _isFirestoreSharedAlarmBlocked(AlarmModel alarm) async {
+    bool isBlocked = false;
+    if (alarm.isSharedAlarmEnabled) {
+      if (userModel.value != null) {
+        try {
+          final alarmDoc = await FirebaseFirestore.instance
+              .collection('sharedAlarms')
+              .doc(alarm.firestoreId)
+              .get();
+
+          if (alarmDoc.exists) {
+            final data = alarmDoc.data() as Map<String, dynamic>;
+            final dismissedByUsers =
+                List<String>.from(data['dismissedByUsers'] ?? []);
+
+            if (dismissedByUsers.contains(userModel.value!.id)) {
+              isBlocked = true;
+              debugPrint(
+                '🚫 Shared alarm dismissed by current user, blocking: ${alarm.alarmTime}',
+              );
+            }
+          }
+        } catch (e) {
+          debugPrint('⚠️ Error checking dismissal status: $e');
+        }
+      }
+
+      if (!isBlocked && isBlockedSharedAlarm(alarm.firestoreId)) {
+        isBlocked = true;
+        debugPrint(
+          'Blocking blocked shared alarm in refresh: ${alarm.alarmTime}, ID: ${alarm.firestoreId}',
+        );
+      }
+    }
+    return isBlocked;
   }
 
   refreshUpcomingAlarms() async {
@@ -763,55 +816,76 @@ class HomeController extends GetxController {
           refreshTimer = false;
         }
 
-        // Fake object to get latest alarm
-        AlarmModel alarmRecord = genFakeAlarmModel();
-        
-        // Get local non-shared alarms from Isar
-        AlarmModel isarLatestAlarm =
-            await IsarDb.getLatestAlarm(alarmRecord, true);
-        
-        // Get shared alarms from Firestore
-        AlarmModel firestoreLatestAlarm =
-            await FirestoreDb.getLatestAlarm(userModel.value, alarmRecord, true);
-        
-        // Check if the firestore alarm is blocked OR dismissed by current user
-        bool isFirestoreAlarmBlocked = false;
-        if (firestoreLatestAlarm.isSharedAlarmEnabled) {
-          // First check if dismissed by current user (this is the main check)
-          if (userModel.value != null) {
-            try {
-              final alarmDoc = await FirebaseFirestore.instance
-                  .collection('sharedAlarms')
-                  .doc(firestoreLatestAlarm.firestoreId)
-                  .get();
-              
-              if (alarmDoc.exists) {
-                final data = alarmDoc.data() as Map<String, dynamic>;
-                final dismissedByUsers = List<String>.from(data['dismissedByUsers'] ?? []);
-                
-                if (dismissedByUsers.contains(userModel.value!.id)) {
-                  isFirestoreAlarmBlocked = true;
-                  debugPrint('🚫 Shared alarm dismissed by current user, blocking: ${firestoreLatestAlarm.alarmTime}');
-                }
-              }
-            } catch (e) {
-              debugPrint('⚠️ Error checking dismissal status: $e');
-            }
-          }
-          
-          // Only check the old blocking mechanism if not dismissed
-          if (!isFirestoreAlarmBlocked && isBlockedSharedAlarm(firestoreLatestAlarm.firestoreId)) {
-            isFirestoreAlarmBlocked = true;
-            debugPrint('Blocking blocked shared alarm in refresh: ${firestoreLatestAlarm.alarmTime}, ID: ${firestoreLatestAlarm.firestoreId}');
+        // Wait on Firestore first so network latency does not make a subsequent
+        // local Isar selection stale before scheduling.
+        var firestoreNow = DateTime.now();
+        AlarmModel firestoreLatestAlarm = await FirestoreDb.getLatestAlarm(
+          userModel.value,
+          genFakeAlarmModel(),
+          true,
+          now: firestoreNow,
+        );
+
+        bool isFirestoreAlarmBlocked =
+            await _isFirestoreSharedAlarmBlocked(firestoreLatestAlarm);
+
+        if (firestoreLatestAlarm.minutesSinceMidnight >= 0 &&
+            firestoreLatestAlarm.isEnabled &&
+            firestoreLatestAlarm.isSharedAlarmEnabled &&
+            !isFirestoreAlarmBlocked) {
+          final selectedOccurrence = Utils.getNextOccurrenceDateTime(
+            firestoreLatestAlarm,
+            now: firestoreNow,
+            treatCurrentMinuteAsPassed: true,
+          );
+          if (!selectedOccurrence.isAfter(DateTime.now())) {
+            firestoreNow = DateTime.now();
+            firestoreLatestAlarm = await FirestoreDb.getLatestAlarm(
+              userModel.value,
+              genFakeAlarmModel(),
+              true,
+              now: firestoreNow,
+            );
+            isFirestoreAlarmBlocked =
+                await _isFirestoreSharedAlarmBlocked(firestoreLatestAlarm);
           }
         }
-        
+
+        // Fetch local non-shared alarms from Isar right before scheduling.
+        var localNow = DateTime.now();
+        AlarmModel isarLatestAlarm = await IsarDb.getLatestAlarm(
+          genFakeAlarmModel(),
+          true,
+          now: localNow,
+        );
+
         // IMPORTANT: We need to schedule BOTH types of alarms (local and shared)
         // to ensure that local alarms aren't canceled when shared alarms ring
-        
+
         // 1. First, schedule the local alarm if it's valid
-        if (isarLatestAlarm.minutesSinceMidnight >= 0 && isarLatestAlarm.isEnabled) {
-          await scheduleAlarmIfNeeded(isarLatestAlarm, false);
+        if (isarLatestAlarm.minutesSinceMidnight >= 0 &&
+            isarLatestAlarm.isEnabled) {
+          final localScheduled = await scheduleAlarmIfNeeded(
+            isarLatestAlarm,
+            false,
+            now: localNow,
+          );
+          if (!localScheduled) {
+            localNow = DateTime.now();
+            isarLatestAlarm = await IsarDb.getLatestAlarm(
+              genFakeAlarmModel(),
+              true,
+              now: localNow,
+            );
+            if (isarLatestAlarm.minutesSinceMidnight >= 0 &&
+                isarLatestAlarm.isEnabled) {
+              await scheduleAlarmIfNeeded(
+                isarLatestAlarm,
+                false,
+                now: localNow,
+              );
+            }
+          }
           debugPrint('Scheduled local alarm: ${isarLatestAlarm.alarmTime}');
         } else {
           debugPrint('No valid local alarm to schedule');
@@ -822,7 +896,11 @@ class HomeController extends GetxController {
             firestoreLatestAlarm.isEnabled &&
             firestoreLatestAlarm.isSharedAlarmEnabled &&
             !isFirestoreAlarmBlocked) {
-          await scheduleAlarmIfNeeded(firestoreLatestAlarm, true);
+          await scheduleAlarmIfNeeded(
+            firestoreLatestAlarm,
+            true,
+            now: firestoreNow,
+          );
           debugPrint('Scheduled shared alarm: ${firestoreLatestAlarm.alarmTime}');
         } else if (isFirestoreAlarmBlocked) {
           debugPrint('Skipped blocked shared alarm: ${firestoreLatestAlarm.alarmTime}');
@@ -833,6 +911,7 @@ class HomeController extends GetxController {
         // For display purposes only, determine which is the next to ring
         AlarmModel? displayAlarm;
         bool hasValidAlarm = false;
+        final displayNow = DateTime.now();
         
         if (isarLatestAlarm.minutesSinceMidnight >= 0 && isarLatestAlarm.isEnabled &&
             firestoreLatestAlarm.minutesSinceMidnight >= 0 && firestoreLatestAlarm.isEnabled &&
@@ -840,7 +919,7 @@ class HomeController extends GetxController {
           displayAlarm = Utils.getFirstScheduledAlarm(
             isarLatestAlarm,
             firestoreLatestAlarm,
-            now: DateTime.now(),
+            now: displayNow,
             treatCurrentMinuteAsPassed: true,
           );
           hasValidAlarm = true;
@@ -857,24 +936,32 @@ class HomeController extends GetxController {
         }
 
         if (hasValidAlarm && displayAlarm != null) {
-          final alarmToDisplay = displayAlarm;
-          String timeToAlarm = Utils.timeUntilNextOccurrence(
-            alarmToDisplay,
+          final displayOccurrence = Utils.getNextOccurrenceDateTime(
+            displayAlarm,
+            now: displayNow,
             treatCurrentMinuteAsPassed: true,
           );
-          alarmTime.value = 'Rings in $timeToAlarm';
+          alarmTime.value =
+              'Rings in ${Utils.formatDurationUntil(displayOccurrence, now: displayNow)}';
           
           // Cancel any existing timer to prevent leaks
           if (_timer.isActive) _timer.cancel();
           if (_delayTimer != null && _delayTimer!.isActive) _delayTimer!.cancel();
           
-          // Start a periodic timer that updates every 30 seconds for higher accuracy
+          // Start a periodic timer that updates every 30 seconds and refreshes
+          // selection once the displayed occurrence expires.
           _timer = Timer.periodic(const Duration(seconds: 30), (timer) {
             try {
-              String updatedTimeToAlarm = Utils.timeUntilNextOccurrence(
-                alarmToDisplay,
-                treatCurrentMinuteAsPassed: true,
-              );
+              final tickNow = DateTime.now();
+              if (!displayOccurrence.isAfter(tickNow)) {
+                timer.cancel();
+                refreshTimer = true;
+                lastRefreshTime = 0;
+                refreshUpcomingAlarms();
+                return;
+              }
+              final updatedTimeToAlarm =
+                  Utils.formatDurationUntil(displayOccurrence, now: tickNow);
               alarmTime.value = 'Rings in $updatedTimeToAlarm';
               debugPrint('Updated time-to-alarm: $updatedTimeToAlarm');
             } catch (e) {
@@ -899,10 +986,14 @@ class HomeController extends GetxController {
   }
 
   // Helper method to schedule an alarm if needed
-  Future<void> scheduleAlarmIfNeeded(AlarmModel alarm, bool isShared) async {
+  Future<bool> scheduleAlarmIfNeeded(
+    AlarmModel alarm,
+    bool isShared, {
+    DateTime? now,
+  }) async {
     if (!alarm.isEnabled) {
       debugPrint('Alarm is disabled, not scheduling: ${alarm.alarmTime}');
-      return;
+      return false;
     }
     
     // Note: Dismissal check is now handled at the higher level in refreshUpcomingAlarms()
@@ -910,22 +1001,23 @@ class HomeController extends GetxController {
     
     if (alarm.minutesSinceMidnight < 0) {
       debugPrint('Invalid alarm sentinel, not scheduling: ${alarm.alarmTime}');
-      return;
+      return false;
     }
 
     // Calculate time to alarm from the next scheduled occurrence
-    final nowDateTime = DateTime.now();
+    final referenceNow = now ?? DateTime.now();
     TimeOfDay alarmTimeOfDay = Utils.stringToTimeOfDay(alarm.alarmTime);
     final nextOccurrence = Utils.getNextOccurrenceDateTime(
       alarm,
-      now: nowDateTime,
+      now: referenceNow,
       treatCurrentMinuteAsPassed: true,
     );
-    int intervalToAlarm = nextOccurrence.difference(nowDateTime).inMilliseconds;
+    final int intervalToAlarm =
+        nextOccurrence.difference(DateTime.now()).inMilliseconds;
     
     if (intervalToAlarm <= 0) {
       debugPrint('Alarm time is in the past, not scheduling: ${alarm.alarmTime}');
-      return;
+      return false;
     }
     
     String alarmId = isShared ? (alarm.firestoreId ?? '') : alarm.alarmID.toString();
@@ -951,17 +1043,17 @@ class HomeController extends GetxController {
     
     if (alreadyScheduled) {
       debugPrint('${isShared ? "Shared" : "Local"} alarm already scheduled with same time, skipping: ${alarm.alarmTime} (ID: $alarmId)');
-      return;
+      return true;
     }
     
     // Prevent rapid rescheduling of the same alarm within 10 seconds
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final scheduleNowMs = DateTime.now().millisecondsSinceEpoch;
     final lastScheduleKey = '${trackingKey}_lastScheduled';
     final lastScheduleTime = _recentScheduleCache[lastScheduleKey] ?? 0;
     
-    if (now - lastScheduleTime < 10000) {
-      debugPrint('Preventing rapid rescheduling of ${isShared ? "shared" : "local"} alarm: ${alarm.alarmTime} (scheduled ${now - lastScheduleTime}ms ago)');
-      return;
+    if (scheduleNowMs - lastScheduleTime < 10000) {
+      debugPrint('Preventing rapid rescheduling of ${isShared ? "shared" : "local"} alarm: ${alarm.alarmTime} (scheduled ${scheduleNowMs - lastScheduleTime}ms ago)');
+      return true;
     }
     
     // If we reach here, either it's a new alarm or the time has changed, so schedule it
@@ -998,11 +1090,13 @@ class HomeController extends GetxController {
       }
       
       // Update cache to prevent rapid rescheduling
-      _recentScheduleCache[lastScheduleKey] = now;
+      _recentScheduleCache[lastScheduleKey] = scheduleNowMs;
       
       debugPrint('✅ Scheduled ${isShared ? "shared" : "local"} alarm successfully');
+      return true;
     } catch (e) {
       debugPrint('❌ Error scheduling ${isShared ? "shared" : "local"} alarm: $e');
+      return false;
     }
   }
 

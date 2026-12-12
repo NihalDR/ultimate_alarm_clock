@@ -97,15 +97,20 @@ class BootReceiver : BroadcastReceiver() {
             
             val sharedAlarmTime = sharedPreferences.getString("flutter.shared_alarm_time", null)
             val sharedAlarmId = sharedPreferences.getString("flutter.shared_alarm_id", null)
+            val triggerAtMillis = sharedPreferences.getLong("flutter.shared_alarm_trigger_at_ms", 0L)
             
             if (sharedAlarmTime == null || sharedAlarmId == null) {
                 Log.d("BootReceiver", "❌ Missing shared alarm data: time=$sharedAlarmTime, id=$sharedAlarmId")
                 return
             }
             
-            Log.d("BootReceiver", "🔍 Found shared alarm to reschedule: ID=$sharedAlarmId, time=$sharedAlarmTime")
+            Log.d("BootReceiver", "🔍 Found shared alarm to reschedule: ID=$sharedAlarmId, time=$sharedAlarmTime, triggerAtMillis=$triggerAtMillis")
             
-            val intervalToAlarm = calculateTimeToAlarm(sharedAlarmTime)
+            val intervalToAlarm = computeSharedAlarmIntervalMillis(
+                sharedAlarmTime = sharedAlarmTime,
+                triggerAtMillis = triggerAtMillis,
+                allowNextDayFallback = true
+            )
             
             if (intervalToAlarm <= 0) {
                 Log.d("BootReceiver", "⏰ Shared alarm time is in the past, clearing cache")
@@ -163,42 +168,13 @@ class BootReceiver : BroadcastReceiver() {
         }
     }
     
-    private fun calculateTimeToAlarm(alarmTime: String): Long {
-        try {
-            val parts = alarmTime.split(":")
-            if (parts.size != 2) return 0
-            
-            val hour = parts[0].toInt()
-            val minute = parts[1].toInt()
-            
-            val calendar = Calendar.getInstance()
-            val now = Calendar.getInstance()
-            
-            calendar.set(Calendar.HOUR_OF_DAY, hour)
-            calendar.set(Calendar.MINUTE, minute)
-            calendar.set(Calendar.SECOND, 0)
-            calendar.set(Calendar.MILLISECOND, 0)
-            
-            if (calendar.before(now)) {
-                calendar.add(Calendar.DAY_OF_MONTH, 1)
-            }
-            
-            val intervalToAlarm = calendar.timeInMillis - now.timeInMillis
-            Log.d("BootReceiver", "⏰ Calculated interval for alarm $alarmTime: ${intervalToAlarm}ms")
-            
-            return intervalToAlarm
-        } catch (e: Exception) {
-            Log.e("BootReceiver", "❌ Error calculating time to alarm: ${e.message}")
-            return 0
-        }
-    }
-    
     private fun clearSharedAlarmData(context: Context) {
         val sharedPreferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         val editor = sharedPreferences.edit()
         editor.putBoolean("flutter.has_active_shared_alarm", false)
         editor.remove("flutter.shared_alarm_time")
         editor.remove("flutter.shared_alarm_id")
+        editor.remove("flutter.shared_alarm_trigger_at_ms")
         editor.remove("flutter.shared_alarm_activity")
         editor.remove("flutter.shared_alarm_location")
         editor.remove("flutter.shared_alarm_location_data")

@@ -33,6 +33,99 @@ class SplashScreenController extends GetxController {
     return latestAlarm;
   }
 
+  Future<void> _reconcileNextAlarmAfterRejectedTrigger({
+    required bool isSharedAlarm,
+  }) async {
+    try {
+      final now = DateTime.now();
+      final fallbackRecord = homeController.genFakeAlarmModel();
+      final AlarmModel nextAlarm;
+
+      if (isSharedAlarm) {
+        final userModel = await SecureStorageProvider().retrieveUserModel();
+        final candidate = await FirestoreDb.getLatestAlarm(
+          userModel,
+          fallbackRecord,
+          true,
+          now: now,
+        );
+        if (candidate.isEnabled &&
+            candidate.minutesSinceMidnight >= 0 &&
+            candidate.isSharedAlarmEnabled &&
+            !homeController.isBlockedSharedAlarm(candidate.firestoreId)) {
+          nextAlarm = candidate;
+        } else {
+          await alarmChannel.invokeMethod(
+            'cancelSpecificAlarm',
+            {'isSharedAlarm': true},
+          );
+          await homeController.clearSharedAlarmCache();
+          return;
+        }
+      } else {
+        final candidate = await IsarDb.getLatestAlarm(
+          fallbackRecord,
+          true,
+          now: now,
+        );
+        if (candidate.isEnabled && candidate.minutesSinceMidnight >= 0) {
+          nextAlarm = candidate;
+        } else {
+          await alarmChannel.invokeMethod(
+            'cancelSpecificAlarm',
+            {'isSharedAlarm': false},
+          );
+          return;
+        }
+      }
+
+      final nextOccurrence = Utils.getNextOccurrenceDateTime(
+        nextAlarm,
+        now: now,
+        treatCurrentMinuteAsPassed: true,
+      );
+      final int intervalMs = nextOccurrence.difference(now).inMilliseconds;
+      if (intervalMs <= 0) {
+        await alarmChannel.invokeMethod(
+          'cancelSpecificAlarm',
+          {'isSharedAlarm': isSharedAlarm},
+        );
+        if (isSharedAlarm) {
+          await homeController.clearSharedAlarmCache();
+        }
+        return;
+      }
+
+      final String nextAlarmId = isSharedAlarm
+          ? (nextAlarm.firestoreId ?? '')
+          : nextAlarm.alarmID;
+
+      await alarmChannel.invokeMethod('scheduleAlarm', {
+        'isSharedAlarm': isSharedAlarm,
+        'isActivityEnabled': nextAlarm.isActivityEnabled,
+        'isLocationEnabled': nextAlarm.isLocationEnabled,
+        'locationConditionType': nextAlarm.locationConditionType,
+        'isWeatherEnabled': nextAlarm.isWeatherEnabled,
+        'weatherConditionType': nextAlarm.weatherConditionType,
+        'intervalToAlarm': intervalMs,
+        'location': nextAlarm.location,
+        'weatherTypes': jsonEncode(nextAlarm.weatherTypes),
+        'alarmID': nextAlarmId,
+        'smartControlCombinationType': nextAlarm.smartControlCombinationType,
+      });
+
+      if (isSharedAlarm) {
+        await homeController.updateSharedAlarmCache(
+          nextAlarm,
+          intervalMs,
+          triggerAtMillis: nextOccurrence.millisecondsSinceEpoch,
+        );
+      }
+    } catch (e) {
+      debugPrint('Failed to reconcile next alarm after stale trigger: $e');
+    }
+  }
+
   getNextAlarm() async {
     UserModel? _userModel = await SecureStorageProvider().retrieveUserModel();
     AlarmModel _alarmRecord = homeController.genFakeAlarmModel();
@@ -155,6 +248,9 @@ class SplashScreenController extends GetxController {
                 !currentlyRingingAlarm.value.isEnabled) {
               debugPrint(
                 'Resolved firing alarm is missing or disabled, navigating home',
+              );
+              await _reconcileNextAlarmAfterRejectedTrigger(
+                isSharedAlarm: isSharedAlarm,
               );
               Get.offNamed('/bottom-navigation-bar');
               return;

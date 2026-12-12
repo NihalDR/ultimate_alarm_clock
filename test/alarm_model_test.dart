@@ -168,6 +168,72 @@ void main() {
       expect(model.days.first, isTrue);
     });
 
+    test(
+      'fromDocumentSnapshot tracks midnight-crossing offsets without '
+      'mutating base schedule',
+      () {
+        final user = UserModel(
+          fullName: 'Test User',
+          firstName: 'Test',
+          lastName: 'User',
+          email: 'test@example.com',
+          id: 'member-1',
+        );
+        final beforeSnapshot = _FakeDocumentSnapshot('fs-before', {
+          'firestoreId': 'fs-before',
+          'alarmID': 'local-before',
+          'alarmTime': '00:10',
+          'isSharedAlarmEnabled': true,
+          'alarmDate': '2026-12-07',
+          'ringOn': true,
+          'days': [true, false, false, false, false, false, false],
+          'offsetDetails': {
+            'member-1': {
+              'offsetDuration': 20,
+              'offsettedTime': '23:50',
+              'isOffsetBefore': true,
+            },
+          },
+        });
+
+        final beforeModel = AlarmModel.fromDocumentSnapshot(
+          documentSnapshot: beforeSnapshot,
+          user: user,
+        );
+        expect(beforeModel.mainAlarmTime, '00:10');
+        expect(beforeModel.alarmTime, '23:50');
+        expect(beforeModel.minutesSinceMidnight, 1430);
+        expect(beforeModel.personalOffsetMinutes, -20);
+        expect(beforeModel.alarmDate, '2026-12-07');
+        expect(beforeModel.days.first, isTrue);
+
+        final afterSnapshot = _FakeDocumentSnapshot('fs-after', {
+          'firestoreId': 'fs-after',
+          'alarmID': 'local-after',
+          'alarmTime': '23:50',
+          'isSharedAlarmEnabled': true,
+          'days': [false, false, false, false, false, false, true],
+          'offsetDetails': {
+            'member-1': {
+              'offsetDuration': 20,
+              'offsettedTime': '00:10',
+              'isOffsetBefore': false,
+            },
+          },
+        });
+
+        final afterModel = AlarmModel.fromDocumentSnapshot(
+          documentSnapshot: afterSnapshot,
+          user: user,
+        );
+        expect(afterModel.mainAlarmTime, '23:50');
+        expect(afterModel.alarmTime, '00:10');
+        expect(afterModel.minutesSinceMidnight, 10);
+        expect(afterModel.personalOffsetMinutes, 20);
+        expect(afterModel.days.last, isTrue);
+      },
+    );
+
     test('toSQFliteMap and fromMapSQFlite round-trip schedule fields', () {
       final original = AlarmModel.fromMap({
         'alarmID': 'sql-7',

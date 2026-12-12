@@ -14,6 +14,7 @@ AlarmModel _buildAlarm({
   bool ringOn = false,
   String? firestoreId,
   int? minutesSinceMidnightOverride,
+  int personalOffsetMinutes = 0,
 }) {
   final hh = hour.toString().padLeft(2, '0');
   final mm = minute.toString().padLeft(2, '0');
@@ -27,7 +28,8 @@ AlarmModel _buildAlarm({
     'isEnabled': isEnabled,
     'alarmDate': alarmDate,
     'ringOn': ringOn,
-  });
+  })
+    ..personalOffsetMinutes = personalOffsetMinutes;
 }
 
 void main() {
@@ -981,9 +983,15 @@ void main() {
         expect(missingResult.minutesSinceMidnight, -1);
         expect(missingResult.isEnabled, isFalse);
 
+        final disabledFallback = _buildAlarm(
+          id: 'disabled-fallback',
+          hour: 8,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+        );
         final disabledResult = Utils.selectLatestAlarm(
           [disabledTriggered, otherAlarm],
-          fallback,
+          disabledFallback,
           wantNextAlarm: false,
           triggeredAlarmId: 'triggered-off',
           now: DateTime(2026, 12, 7, 10, 5),
@@ -1153,22 +1161,169 @@ void main() {
           'less than 1 minute',
         );
 
-        // Cache coherence and key differentiation on ringOn/alarmDate.
+        // Cache coherence and key differentiation via deterministic clock.
         Utils.clearTimeUntilAlarmCache();
+        addTearDown(() => Utils.setClockForTesting(null));
+        var fakeNow = DateTime(2026, 12, 7, 23, 58, 0);
+        Utils.setClockForTesting(() => fakeNow);
+
         const futureTime = TimeOfDay(hour: 23, minute: 59);
         final days = List<bool>.filled(7, false);
-        final tomorrowDate = DateTime.now().add(const Duration(days: 2));
+        final futureDate = fakeNow.add(const Duration(days: 2));
         final first = Utils.timeUntilAlarm(futureTime, days);
-        final second = Utils.timeUntilAlarm(futureTime, days);
+        fakeNow = DateTime(2026, 12, 7, 23, 58, 30);
+        final cached = Utils.timeUntilAlarm(futureTime, days);
+        fakeNow = DateTime(2026, 12, 7, 23, 59, 0);
+        final rolledOver = Utils.timeUntilAlarm(futureTime, days);
         final futureDated = Utils.timeUntilAlarm(
           futureTime,
           days,
-          tomorrowDate,
+          futureDate,
           true,
         );
-        expect(first, isNotEmpty);
-        expect(second, first);
-        expect(futureDated, isNot(equals(first)));
+        expect(first, '1 minute');
+        expect(cached, 'less than 1 minute');
+        expect(rolledOver, '1 day');
+        expect(futureDated, '2 days');
+      },
+    );
+
+    test(
+      'rejects upcoming occurrences whose difference truncates to 0 minutes',
+      () {
+        final fired0955 = _buildAlarm(
+          id: 'fired-0955',
+          hour: 9,
+          minute: 55,
+          days: List<bool>.filled(7, false),
+        );
+        final upcoming1000 = _buildAlarm(
+          id: 'upcoming-1000',
+          hour: 10,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+        );
+        final fallback = _buildAlarm(
+          id: 'fallback',
+          hour: 8,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+        );
+
+        // At 09:59:30, 10:00 is still 30s away; fired 09:55 must win.
+        expect(
+          Utils.selectLatestAlarm(
+            [fired0955, upcoming1000],
+            fallback,
+            wantNextAlarm: false,
+            now: DateTime(2026, 12, 7, 9, 59, 30),
+          ).alarmID,
+          'fired-0955',
+        );
+
+        // At 10:00:00, 10:00 has arrived (0s elapsed) and must win.
+        expect(
+          Utils.selectLatestAlarm(
+            [fired0955, upcoming1000],
+            fallback,
+            wantNextAlarm: false,
+            now: DateTime(2026, 12, 7, 10, 0, 0),
+          ).alarmID,
+          'upcoming-1000',
+        );
+      },
+    );
+
+    test(
+      'applies midnight-crossing shared offset to Ring On and repeat schedules',
+      () {
+        final sunday2300 = DateTime(2026, 12, 6, 23, 0);
+        final sunday2355 = DateTime(2026, 12, 6, 23, 55);
+
+        final sharedRingOn = _buildAlarm(
+          id: 'shared-ringon',
+          hour: 23,
+          minute: 50,
+          days: List<bool>.filled(7, false),
+          alarmDate: '2026-12-07',
+          ringOn: true,
+          personalOffsetMinutes: -20,
+        );
+        expect(
+          Utils.getNextOccurrenceDateTime(
+            sharedRingOn,
+            now: sunday2300,
+            treatCurrentMinuteAsPassed: true,
+          ),
+          DateTime(2026, 12, 6, 23, 50),
+        );
+        final lookbackFallback = _buildAlarm(
+          id: 'fallback',
+          hour: 8,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+        );
+        expect(
+          Utils.selectLatestAlarm(
+            [sharedRingOn],
+            lookbackFallback,
+            wantNextAlarm: false,
+            now: sunday2355,
+          ).alarmID,
+          'shared-ringon',
+        );
+
+        final sharedMondayRepeat = _buildAlarm(
+          id: 'shared-mon-repeat',
+          hour: 23,
+          minute: 50,
+          days: [true, false, false, false, false, false, false],
+          personalOffsetMinutes: -20,
+        );
+        expect(
+          Utils.getNextOccurrenceDateTime(
+            sharedMondayRepeat,
+            now: sunday2300,
+            treatCurrentMinuteAsPassed: true,
+          ),
+          DateTime(2026, 12, 6, 23, 50),
+        );
+        expect(
+          Utils.getNextOccurrenceDateTime(
+            sharedMondayRepeat,
+            now: sunday2355,
+            treatCurrentMinuteAsPassed: true,
+          ),
+          DateTime(2026, 12, 13, 23, 50),
+        );
+      },
+    );
+
+    test(
+      'compares shifted DST spring-forward instants consistently with native',
+      () {
+        final daily0230 = _buildAlarm(
+          id: 'daily-0230',
+          hour: 2,
+          minute: 30,
+          days: List<bool>.filled(7, false),
+        );
+        final march8At0305 = DateTime(2026, 3, 8, 3, 5);
+        final isSpringForwardHost =
+            DateTime(2026, 3, 8, 3, 0).timeZoneOffset >
+                DateTime(2026, 3, 8, 1, 0).timeZoneOffset;
+
+        final next = Utils.getNextOccurrenceDateTime(
+          daily0230,
+          now: march8At0305,
+          treatCurrentMinuteAsPassed: true,
+        );
+        if (isSpringForwardHost) {
+          expect(next, DateTime(2026, 3, 8, 2, 30));
+          expect(next.difference(march8At0305), const Duration(minutes: 25));
+        } else {
+          expect(next, DateTime(2026, 3, 9, 2, 30));
+        }
       },
     );
   });

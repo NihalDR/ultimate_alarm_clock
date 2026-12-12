@@ -271,6 +271,68 @@ class GetLatestAlarmTest {
                 nowCalendar = oct31Noon
             )
         )
+
+        // Nonexistent 02:30 during 2026-03-08 spring-forward resolves to 03:30 EDT,
+        // so at 03:05 EDT it is still 25 minutes upcoming (matching Dart).
+        val march8At0305 = cal(2026, 3, 8, 3, 5, tz = newYork)
+        assertEquals(
+            minsMs(25),
+            computeLocalAlarmIntervalMillis(
+                alarmTime = "02:30",
+                days = "0000000",
+                alarmDate = "",
+                ringOn = 0,
+                nowCalendar = march8At0305
+            )
+        )
+    }
+
+    @Test
+    fun sharedAlarmCacheUsesPersistedTriggerTimestampWithLegacyFallback() {
+        val monday0700 = cal(2026, 12, 7, 7, 0)
+        val friday0800TriggerMs = cal(2026, 12, 11, 8, 0).timeInMillis
+
+        // Future-day shared alarm honors persisted triggerAtMillis instead of today
+        assertEquals(
+            hoursMs(4L * 24 + 1),
+            computeSharedAlarmIntervalMillis(
+                sharedAlarmTime = "08:00",
+                triggerAtMillis = friday0800TriggerMs,
+                nowCalendar = monday0700
+            )
+        )
+
+        // Expired persisted trigger returns -1 even if clock time appears later today
+        val pastTriggerMs = cal(2026, 12, 6, 8, 0).timeInMillis
+        assertEquals(
+            -1L,
+            computeSharedAlarmIntervalMillis(
+                sharedAlarmTime = "08:00",
+                triggerAtMillis = pastTriggerMs,
+                nowCalendar = monday0700
+            )
+        )
+
+        // Legacy entries without triggerAtMillis respect allowNextDayFallback
+        val monday0900 = cal(2026, 12, 7, 9, 0)
+        assertEquals(
+            -1L,
+            computeSharedAlarmIntervalMillis(
+                sharedAlarmTime = "08:00",
+                triggerAtMillis = 0L,
+                nowCalendar = monday0900,
+                allowNextDayFallback = false
+            )
+        )
+        assertEquals(
+            hoursMs(23),
+            computeSharedAlarmIntervalMillis(
+                sharedAlarmTime = "08:00",
+                triggerAtMillis = 0L,
+                nowCalendar = monday0900,
+                allowNextDayFallback = true
+            )
+        )
     }
 
     @Test

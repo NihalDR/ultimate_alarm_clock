@@ -256,12 +256,14 @@ class MainActivity : FlutterActivity() {
                 val editor = sharedPreferences.edit()
                 
                 if (isSharedAlarm) {
+                    val triggerAtMillis = System.currentTimeMillis() + intervalToAlarm
                     editor.putBoolean("flutter.has_active_shared_alarm", true)
                     editor.putString("flutter.shared_alarm_id", alarmID)
+                    editor.putLong("flutter.shared_alarm_trigger_at_ms", triggerAtMillis)
                     
                     // Calculate and store alarm time
                     val calendar = Calendar.getInstance()
-                    calendar.timeInMillis = System.currentTimeMillis() + intervalToAlarm
+                    calendar.timeInMillis = triggerAtMillis
                     val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
                     val alarmTime = timeFormat.format(calendar.time)
                     editor.putString("flutter.shared_alarm_time", alarmTime)
@@ -367,6 +369,12 @@ class MainActivity : FlutterActivity() {
                 val alarmTime = call.argument<String>("alarmTime") ?: ""
                 val alarmID = call.argument<String>("alarmID") ?: ""
                 val intervalToAlarm = call.argument<Number>("intervalToAlarm")?.toLong() ?: 0L
+                val triggerAtMillis = call.argument<Number>("triggerAtMillis")?.toLong()
+                    ?: if (intervalToAlarm > 0L) {
+                        System.currentTimeMillis() + intervalToAlarm
+                    } else {
+                        0L
+                    }
                 val isActivityEnabled = call.argument<Boolean>("isActivityEnabled") ?: false
                 val isLocationEnabled = call.argument<Boolean>("isLocationEnabled") ?: false
                 val location = call.argument<String>("location") ?: "0.0,0.0"
@@ -382,6 +390,11 @@ class MainActivity : FlutterActivity() {
                 editor.putBoolean("flutter.has_active_shared_alarm", true)
                 editor.putString("flutter.shared_alarm_time", alarmTime)
                 editor.putString("flutter.shared_alarm_id", alarmID)
+                if (triggerAtMillis > 0L) {
+                    editor.putLong("flutter.shared_alarm_trigger_at_ms", triggerAtMillis)
+                } else {
+                    editor.remove("flutter.shared_alarm_trigger_at_ms")
+                }
                 editor.putInt("flutter.shared_alarm_activity", if (isActivityEnabled) 1 else 0)
                 editor.putInt("flutter.shared_alarm_location", if (isLocationEnabled) 1 else 0)
                 editor.putString("flutter.shared_alarm_location_data", location)
@@ -400,6 +413,7 @@ class MainActivity : FlutterActivity() {
                 editor.putBoolean("flutter.has_active_shared_alarm", false)
                 editor.remove("flutter.shared_alarm_time")
                 editor.remove("flutter.shared_alarm_id")
+                editor.remove("flutter.shared_alarm_trigger_at_ms")
                 editor.remove("flutter.shared_alarm_activity")
                 editor.remove("flutter.shared_alarm_location")
                 editor.remove("flutter.shared_alarm_location_data")

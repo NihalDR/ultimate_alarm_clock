@@ -156,6 +156,23 @@ internal fun computeLocalAlarmIntervalMillis(
     return if (nextDif > -1L) nextDif else null
 }
 
+internal fun computeSharedAlarmIntervalMillis(
+    sharedAlarmTime: String,
+    triggerAtMillis: Long,
+    nowCalendar: Calendar = Calendar.getInstance(),
+    allowNextDayFallback: Boolean = false
+): Long {
+    if (triggerAtMillis > 0L) {
+        val diff = triggerAtMillis - nowCalendar.timeInMillis
+        return if (diff > 0L) diff else -1L
+    }
+    val todayDiff = getTimeDifferenceForDaysAhead(sharedAlarmTime, 0, nowCalendar)
+    if (todayDiff > 0L || !allowNextDayFallback) {
+        return todayDiff
+    }
+    return getTimeDifferenceForDaysAhead(sharedAlarmTime, 1, nowCalendar)
+}
+
 fun getTimeDifferenceInMillis(timeString: String): Long {
     return getTimeDifferenceForDaysAhead(timeString, 0)
 }
@@ -312,13 +329,14 @@ fun checkActiveSharedAlarm(context: Context): Map<String, Any>? {
 
     val sharedAlarmTime = sharedPreferences.getString("flutter.shared_alarm_time", null)
     val sharedAlarmId = sharedPreferences.getString("flutter.shared_alarm_id", null)
+    val triggerAtMillis = sharedPreferences.getLong("flutter.shared_alarm_trigger_at_ms", 0L)
     
     if (sharedAlarmTime == null || sharedAlarmId == null) {
         Log.d("SharedAlarm", "Missing required shared alarm data: time=$sharedAlarmTime, id=$sharedAlarmId")
         return null
     }
     
-    Log.d("SharedAlarm", "Found shared alarm with ID=$sharedAlarmId, time=$sharedAlarmTime")
+    Log.d("SharedAlarm", "Found shared alarm with ID=$sharedAlarmId, time=$sharedAlarmTime, triggerAtMillis=$triggerAtMillis")
     
     val isActivityEnabled = sharedPreferences.getInt("flutter.shared_alarm_activity", 0)
     val isLocationEnabled = sharedPreferences.getInt("flutter.shared_alarm_location", 0)
@@ -329,7 +347,7 @@ fun checkActiveSharedAlarm(context: Context): Map<String, Any>? {
     val weatherConditionType = sharedPreferences.getInt("flutter.shared_alarm_weather_condition", 2)
     
 
-    val timeToAlarm = getTimeDifferenceInMillis(sharedAlarmTime)
+    val timeToAlarm = computeSharedAlarmIntervalMillis(sharedAlarmTime, triggerAtMillis)
     
     Log.d("SharedAlarm", "Time until shared alarm: $timeToAlarm ms")
     

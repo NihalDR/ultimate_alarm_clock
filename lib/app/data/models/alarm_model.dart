@@ -176,22 +176,10 @@ class AlarmModel {
           final computedTime =
               '${(computedMinutes ~/ 60).toString().padLeft(2, '0')}:'
               '${(computedMinutes % 60).toString().padLeft(2, '0')}';
-          final offsettedTime = _asString(
-            userOffset['offsettedTime'],
-            computedTime,
-          );
-          final effectiveTime = _nonEmptyAlarmTime(
-            offsetDuration != 0 ? offsettedTime : baseAlarmTime,
-          );
-
-          alarmTime = effectiveTime;
-          minutesSinceMidnight = _safeMinutesSinceMidnight(
-            null,
-            effectiveTime,
-          );
-          if (signedOffset != 0 && minutesSinceMidnight == computedMinutes) {
-            personalOffsetMinutes = signedOffset;
-          }
+          // A remote edit may leave offsettedTime pointing at the old base.
+          alarmTime = computedTime;
+          minutesSinceMidnight = computedMinutes;
+          personalOffsetMinutes = signedOffset;
         }
       }
     } else {

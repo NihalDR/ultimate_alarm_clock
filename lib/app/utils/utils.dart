@@ -654,6 +654,25 @@ class Utils {
     return nextOccurrence.difference(currentMinute).inMinutes;
   }
 
+  // Offsets are wall-clock minutes, not elapsed time across a DST change.
+  // The model already contains the member's time; shift only the calendar.
+  static int _dayShift(AlarmModel alarm) {
+    final base = alarm.minutesSinceMidnight - alarm.personalOffsetMinutes;
+    return ((base % Duration.minutesPerDay) - base) ~/ Duration.minutesPerDay;
+  }
+
+  static List<bool> occurrenceDays(AlarmModel alarm) {
+    final shift = _dayShift(alarm);
+    if (shift == 0 || alarm.days.length != 7) return alarm.days;
+    return List.generate(7, (i) => alarm.days[(i - shift) % 7]);
+  }
+
+  static DateTime? _occurrenceDate(AlarmModel alarm) {
+    final date = tryParseAlarmDate(alarm.alarmDate);
+    if (date == null) return null;
+    return DateTime(date.year, date.month, date.day + _dayShift(alarm));
+  }
+
   /// Returns the local [DateTime] of [alarm]'s next scheduled occurrence.
   static DateTime getNextOccurrenceDateTime(
     AlarmModel alarm, {
@@ -663,33 +682,21 @@ class Utils {
     final currentTime = now ?? DateTime.now();
     final normalizedMinutes =
         alarm.minutesSinceMidnight >= 0 ? alarm.minutesSinceMidnight : 0;
-    final offset = alarm.minutesSinceMidnight >= 0 &&
-            alarm.personalOffsetMinutes != 0
-        ? Duration(minutes: alarm.personalOffsetMinutes)
-        : Duration.zero;
-    final effectiveNow =
-        offset == Duration.zero ? currentTime : currentTime.subtract(offset);
-    final baseMinutes = offset == Duration.zero
-        ? normalizedMinutes
-        : (normalizedMinutes - alarm.personalOffsetMinutes) %
-            Duration.minutesPerDay;
-
     final daysUntil = _daysUntilNextOccurrenceForValues(
-      baseMinutes,
-      alarm.days,
-      tryParseAlarmDate(alarm.alarmDate),
+      normalizedMinutes,
+      occurrenceDays(alarm),
+      _occurrenceDate(alarm),
       alarm.ringOn,
-      effectiveNow,
+      currentTime,
       treatCurrentMinuteAsPassed: treatCurrentMinuteAsPassed,
     );
 
-    final baseOccurrence = _occurrenceForDayOffset(
-      effectiveNow,
+    return _occurrenceForDayOffset(
+      currentTime,
       daysUntil,
-      baseMinutes ~/ 60,
-      baseMinutes % 60,
+      normalizedMinutes ~/ 60,
+      normalizedMinutes % 60,
     );
-    return offset == Duration.zero ? baseOccurrence : baseOccurrence.add(offset);
   }
 
   /// Returns the formatted countdown string until [alarm]'s next occurrence.
@@ -722,30 +729,22 @@ class Utils {
       return null;
     }
 
-    final hasRepeatDays = alarm.days.any((day) => day);
-    final parsedDate = tryParseAlarmDate(alarm.alarmDate);
-    final offset = alarm.personalOffsetMinutes != 0
-        ? Duration(minutes: alarm.personalOffsetMinutes)
-        : Duration.zero;
-    final effectiveNow =
-        offset == Duration.zero ? currentTime : currentTime.subtract(offset);
-    final baseMinutes = offset == Duration.zero
-        ? alarm.minutesSinceMidnight
-        : (alarm.minutesSinceMidnight - alarm.personalOffsetMinutes) %
-            Duration.minutesPerDay;
-    final alarmHour = baseMinutes ~/ 60;
-    final alarmMinute = baseMinutes % 60;
+    final days = occurrenceDays(alarm);
+    final hasRepeatDays = days.any((day) => day);
+    final parsedDate = _occurrenceDate(alarm);
+    final alarmHour = alarm.minutesSinceMidnight ~/ 60;
+    final alarmMinute = alarm.minutesSinceMidnight % 60;
     final maxLookback = Duration(minutes: maxLookbackMinutes);
 
     for (int dayOffset = 0; dayOffset <= 1; dayOffset++) {
       final candidateOccurrence = DateTime(
-        effectiveNow.year,
-        effectiveNow.month,
-        effectiveNow.day - dayOffset,
+        currentTime.year,
+        currentTime.month,
+        currentTime.day - dayOffset,
         alarmHour,
         alarmMinute,
       );
-      final elapsed = effectiveNow.difference(candidateOccurrence);
+      final elapsed = currentTime.difference(candidateOccurrence);
       if (elapsed.isNegative || elapsed > maxLookback) {
         continue;
       }
@@ -771,7 +770,7 @@ class Utils {
 
       if (hasRepeatDays && !isRingOnDateMatch) {
         final dayIndex = candidateOccurrence.weekday - 1;
-        if (dayIndex >= alarm.days.length || !alarm.days[dayIndex]) {
+        if (dayIndex >= days.length || !days[dayIndex]) {
           continue;
         }
       }

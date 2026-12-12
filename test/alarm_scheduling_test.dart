@@ -1185,6 +1185,11 @@ void main() {
         expect(cached, 'less than 1 minute');
         expect(rolledOver, '1 day');
         expect(futureDated, '2 days');
+        final tuesday = List<bool>.filled(7, false)..[1] = true;
+        expect(Utils.timeUntilAlarm(futureTime, tuesday, futureDate, false),
+            '1 day');
+        expect(Utils.timeUntilAlarm(futureTime, tuesday, futureDate, true),
+            '2 days');
       },
     );
 
@@ -1265,7 +1270,15 @@ void main() {
         );
         expect(
           Utils.selectLatestAlarm(
-            [sharedRingOn],
+            [
+              sharedRingOn,
+              _buildAlarm(
+                id: 'upcoming',
+                hour: 23,
+                minute: 56,
+                days: List<bool>.filled(7, false),
+              ),
+            ],
             lookbackFallback,
             wantNextAlarm: false,
             now: sunday2355,
@@ -1298,6 +1311,18 @@ void main() {
         );
       },
     );
+
+    test('shared offsets use wall time across spring forward', () {
+      final member = _buildAlarm(
+        id: 'before-0310',
+        hour: 1,
+        minute: 40,
+        days: List<bool>.filled(7, true),
+        personalOffsetMinutes: -90,
+      );
+      expect(Utils.getNextOccurrenceDateTime(member, now: DateTime(2026, 3, 8)),
+          DateTime(2026, 3, 8, 1, 40));
+    });
 
     test(
       'compares shifted DST spring-forward instants consistently with native',

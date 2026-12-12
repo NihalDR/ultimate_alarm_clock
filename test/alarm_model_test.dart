@@ -150,7 +150,7 @@ void main() {
         'offsetDetails': {
           'member-1': {
             'offsetDuration': 20,
-            'offsettedTime': '07:40',
+            'offsettedTime': '23:50', // Stale after the owner edited the time.
             'isOffsetBefore': true,
           },
         },

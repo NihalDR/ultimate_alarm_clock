@@ -66,25 +66,17 @@ class LocationFetcherService : Service() {
 
     private fun finishRequest(request: LocationRequest, stopDelayMs: Long = 0L) {
         if (!request.finished.compareAndSet(false, true)) return
-        val shouldScheduleStop = synchronized(requestLock) {
+        val stopId = synchronized(requestLock) {
             if (activeRequests > 0) activeRequests--
-            activeRequests == 0
+            if (activeRequests != 0) return
+            latestStartId
         }
-        if (!shouldScheduleStop) return
         if (stopDelayMs <= 0L) {
-            synchronized(requestLock) {
-                if (activeRequests == 0) {
-                    stopSelf(latestStartId)
-                }
-            }
+            stopSelf(stopId)
             return
         }
         Timer().schedule(stopDelayMs) {
-            synchronized(requestLock) {
-                if (activeRequests == 0) {
-                    stopSelf(latestStartId)
-                }
-            }
+            stopSelf(stopId)
         }
     }
 

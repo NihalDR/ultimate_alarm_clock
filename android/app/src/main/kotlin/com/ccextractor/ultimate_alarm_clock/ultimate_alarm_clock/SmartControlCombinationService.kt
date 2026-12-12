@@ -102,8 +102,13 @@ class SmartControlCombinationService : Service() {
         } catch (e: Exception) {
             Log.e("SmartControlCombination", "Failed to start foreground service: ${e.message}")
             if (request != null) {
-                ringAlarm(request)
-                finishRequest(request)
+                try {
+                    ringAlarm(request)
+                } catch (failure: Exception) {
+                    Log.e("SmartControlCombination", "Fallback failed", failure)
+                } finally {
+                    finishRequest(request)
+                }
             } else {
                 synchronized(requestLock) {
                     if (activeRequests > 0) activeRequests--

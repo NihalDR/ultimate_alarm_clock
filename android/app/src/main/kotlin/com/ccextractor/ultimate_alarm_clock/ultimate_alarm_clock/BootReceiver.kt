@@ -31,7 +31,18 @@ class BootReceiver : BroadcastReceiver() {
            val sharedPreferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             val profile = sharedPreferences.getString("flutter.profile", "Default")
 
-            val nextLocalAlarm = determineNextAlarm(context, profile ?: "Default")
+            try {
+                rescheduleLocalAlarm(context, profile ?: "Default")
+            } catch (e: Exception) {
+                Log.e("BootReceiver", "Failed to restore local alarm", e)
+            }
+            rescheduleSharedAlarmAfterBoot(context, sharedPreferences)
+            rescheduleTimerAfterBoot(context)
+        }
+    }
+
+    private fun rescheduleLocalAlarm(context: Context, profile: String) {
+            val nextLocalAlarm = determineNextAlarm(context, profile)
             val logdbHelper = LogDatabaseHelper(context)
             
             if (nextLocalAlarm != null) {
@@ -68,12 +79,6 @@ class BootReceiver : BroadcastReceiver() {
                 )
             }
             
-            // Reschedule shared alarms
-            rescheduleSharedAlarmAfterBoot(context, sharedPreferences)
-            
-            // Reschedule timers
-            rescheduleTimerAfterBoot(context)
-        }
     }
     
     private fun determineNextAlarm(context: Context, profile: String): Map<String, Any>? {
@@ -109,7 +114,8 @@ class BootReceiver : BroadcastReceiver() {
             val intervalToAlarm = computeSharedAlarmIntervalMillis(
                 sharedAlarmTime = sharedAlarmTime,
                 triggerAtMillis = triggerAtMillis,
-                allowNextDayFallback = true
+                allowNextDayFallback = true,
+                repeatDays = sharedPreferences.getString("flutter.shared_alarm_days", null).orEmpty()
             )
             
             if (intervalToAlarm <= 0) {
@@ -128,7 +134,7 @@ class BootReceiver : BroadcastReceiver() {
             
             Log.d("BootReceiver", "🔧 Rescheduling shared alarm with config - activity: $isActivityEnabled, location: $isLocationEnabled, weather: $isWeatherEnabled")
             
-            AlarmUtils.scheduleAlarm(
+            val restoredTrigger = AlarmUtils.scheduleAlarm(
                 context,
                 intervalToAlarm,
                 isActivityEnabled,
@@ -141,6 +147,7 @@ class BootReceiver : BroadcastReceiver() {
                 true,
                 sharedAlarmId
             )
+            sharedPreferences.edit().putLong("flutter.shared_alarm_trigger_at_ms", restoredTrigger).apply()
             
             Log.d("BootReceiver", "✅ Successfully rescheduled shared alarm: $sharedAlarmTime")
             
@@ -175,6 +182,7 @@ class BootReceiver : BroadcastReceiver() {
         editor.remove("flutter.shared_alarm_time")
         editor.remove("flutter.shared_alarm_id")
         editor.remove("flutter.shared_alarm_trigger_at_ms")
+        editor.remove("flutter.shared_alarm_days")
         editor.remove("flutter.shared_alarm_activity")
         editor.remove("flutter.shared_alarm_location")
         editor.remove("flutter.shared_alarm_location_data")

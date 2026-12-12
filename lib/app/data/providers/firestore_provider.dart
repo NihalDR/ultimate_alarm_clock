@@ -291,6 +291,7 @@ class FirestoreDb {
     bool wantNextAlarm, {
     String? triggeredAlarmId,
     DateTime? now,
+    bool Function(String?)? isBlocked,
   }) async {
     if (user == null) {
       alarmRecord.minutesSinceMidnight = -1;
@@ -311,12 +312,19 @@ class FirestoreDb {
         )
         .get();
 
-    final alarms = snapshotSharedAlarms.docs.map((DocumentSnapshot document) {
+    bool eligible(DocumentSnapshot document) {
+      final data = document.data() as Map<String, dynamic>?;
+      final dismissed = data?['dismissedByUsers'];
+      return !(dismissed is List && dismissed.contains(user.id)) &&
+          !(isBlocked?.call(document.id) ?? false);
+    }
+
+    final alarms = snapshotSharedAlarms.docs.where(eligible).map((document) {
       return AlarmModel.fromDocumentSnapshot(
         documentSnapshot: document,
         user: user,
       );
-    }).toList();
+    }).where((alarm) => alarm.isSharedAlarmEnabled).toList();
 
     if (!wantNextAlarm &&
         triggeredAlarmId != null &&
@@ -331,14 +339,14 @@ class FirestoreDb {
             .collection('sharedAlarms')
             .doc(triggeredAlarmId)
             .get();
-        if (doc.exists) {
+        if (doc.exists && eligible(doc)) {
           final triggeredAlarm = AlarmModel.fromDocumentSnapshot(
             documentSnapshot: doc,
             user: user,
           );
           final isMember = triggeredAlarm.ownerId == user.id ||
               (triggeredAlarm.sharedUserIds?.contains(user.id) ?? false);
-          if (isMember && triggeredAlarm.isEnabled) {
+          if (isMember && triggeredAlarm.isEnabled && triggeredAlarm.isSharedAlarmEnabled) {
             return triggeredAlarm;
           }
         }

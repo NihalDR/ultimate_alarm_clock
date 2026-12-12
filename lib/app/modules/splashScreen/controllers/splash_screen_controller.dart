@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -8,7 +6,6 @@ import 'package:ultimate_alarm_clock/app/data/models/user_model.dart';
 import 'package:ultimate_alarm_clock/app/data/providers/firestore_provider.dart';
 import 'package:ultimate_alarm_clock/app/data/providers/isar_provider.dart';
 import 'package:ultimate_alarm_clock/app/data/providers/secure_storage_provider.dart';
-import 'package:ultimate_alarm_clock/app/utils/utils.dart';
 
 import '../../home/controllers/home_controller.dart';
 
@@ -37,110 +34,14 @@ class SplashScreenController extends GetxController {
     required bool isSharedAlarm,
   }) async {
     try {
-      final now = DateTime.now();
-      final fallbackRecord = homeController.genFakeAlarmModel();
-      final AlarmModel nextAlarm;
-
-      if (isSharedAlarm) {
-        final userModel = await SecureStorageProvider().retrieveUserModel();
-        final candidate = await FirestoreDb.getLatestAlarm(
-          userModel,
-          fallbackRecord,
-          true,
-          now: now,
-        );
-        if (candidate.isEnabled &&
-            candidate.minutesSinceMidnight >= 0 &&
-            candidate.isSharedAlarmEnabled &&
-            !homeController.isBlockedSharedAlarm(candidate.firestoreId)) {
-          nextAlarm = candidate;
-        } else {
-          await alarmChannel.invokeMethod(
-            'cancelSpecificAlarm',
-            {'isSharedAlarm': true},
-          );
-          await homeController.clearSharedAlarmCache();
-          return;
-        }
-      } else {
-        final candidate = await IsarDb.getLatestAlarm(
-          fallbackRecord,
-          true,
-          now: now,
-        );
-        if (candidate.isEnabled && candidate.minutesSinceMidnight >= 0) {
-          nextAlarm = candidate;
-        } else {
-          await alarmChannel.invokeMethod(
-            'cancelSpecificAlarm',
-            {'isSharedAlarm': false},
-          );
-          return;
-        }
-      }
-
-      final nextOccurrence = Utils.getNextOccurrenceDateTime(
-        nextAlarm,
-        now: now,
-        treatCurrentMinuteAsPassed: true,
+      await homeController.scheduleNextAlarm(
+        shared: isSharedAlarm,
+        user: isSharedAlarm ? await SecureStorageProvider().retrieveUserModel() : null,
+        force: true,
       );
-      final int intervalMs = nextOccurrence.difference(now).inMilliseconds;
-      if (intervalMs <= 0) {
-        await alarmChannel.invokeMethod(
-          'cancelSpecificAlarm',
-          {'isSharedAlarm': isSharedAlarm},
-        );
-        if (isSharedAlarm) {
-          await homeController.clearSharedAlarmCache();
-        }
-        return;
-      }
-
-      final String nextAlarmId = isSharedAlarm
-          ? (nextAlarm.firestoreId ?? '')
-          : nextAlarm.alarmID;
-
-      await alarmChannel.invokeMethod('scheduleAlarm', {
-        'isSharedAlarm': isSharedAlarm,
-        'isActivityEnabled': nextAlarm.isActivityEnabled,
-        'isLocationEnabled': nextAlarm.isLocationEnabled,
-        'locationConditionType': nextAlarm.locationConditionType,
-        'isWeatherEnabled': nextAlarm.isWeatherEnabled,
-        'weatherConditionType': nextAlarm.weatherConditionType,
-        'intervalToAlarm': intervalMs,
-        'location': nextAlarm.location,
-        'weatherTypes': jsonEncode(nextAlarm.weatherTypes),
-        'alarmID': nextAlarmId,
-        'smartControlCombinationType': nextAlarm.smartControlCombinationType,
-      });
-
-      if (isSharedAlarm) {
-        await homeController.updateSharedAlarmCache(
-          nextAlarm,
-          intervalMs,
-          triggerAtMillis: nextOccurrence.millisecondsSinceEpoch,
-        );
-      }
     } catch (e) {
       debugPrint('Failed to reconcile next alarm after stale trigger: $e');
     }
-  }
-
-  getNextAlarm() async {
-    UserModel? _userModel = await SecureStorageProvider().retrieveUserModel();
-    AlarmModel _alarmRecord = homeController.genFakeAlarmModel();
-    AlarmModel isarLatestAlarm =
-        await IsarDb.getLatestAlarm(_alarmRecord, true);
-    AlarmModel firestoreLatestAlarm =
-        await FirestoreDb.getLatestAlarm(_userModel, _alarmRecord, true);
-    AlarmModel latestAlarm = Utils.getFirstScheduledAlarm(
-      isarLatestAlarm,
-      firestoreLatestAlarm,
-      treatCurrentMinuteAsPassed: true,
-    );
-    debugPrint('LATEST : ${latestAlarm.alarmTime}');
-
-    return latestAlarm;
   }
 
   // Future<bool> checkWeatherCondition(
@@ -314,50 +215,7 @@ class SplashScreenController extends GetxController {
               }
             }
 
-            AlarmModel latestAlarm = await getNextAlarm();
-
-            TimeOfDay latestAlarmTimeOfDay =
-                Utils.stringToTimeOfDay(latestAlarm.alarmTime);
-// This condition will never satisfy because this will only occur if fake mode
-// is returned as latest alarm
-            if (latestAlarm.isEnabled == false ||
-                latestAlarm.minutesSinceMidnight < 0) {
-              debugPrint('STOPPED IF CONDITION with latest = '
-                  '${latestAlarmTimeOfDay.toString()} and ');
-              await alarmChannel.invokeMethod('cancelAllAlarms');
-            } else {
-              final nowDateTime = DateTime.now();
-              final nextOccurrence = Utils.getNextOccurrenceDateTime(
-                latestAlarm,
-                now: nowDateTime,
-                treatCurrentMinuteAsPassed: true,
-              );
-              int intervaltoAlarm =
-                  nextOccurrence.difference(nowDateTime).inMilliseconds;
-              final String nextAlarmId = latestAlarm.isSharedAlarmEnabled
-                  ? (latestAlarm.firestoreId ?? '')
-                  : latestAlarm.alarmID;
-
-              try {
-                await alarmChannel.invokeMethod('scheduleAlarm', {
-                  'isSharedAlarm': latestAlarm.isSharedAlarmEnabled,
-                  'isActivityEnabled': latestAlarm.isActivityEnabled,
-                  'isLocationEnabled': latestAlarm.isLocationEnabled,
-                  'locationConditionType': latestAlarm.locationConditionType,
-                  'isWeatherEnabled': latestAlarm.isWeatherEnabled,
-                  'weatherConditionType': latestAlarm.weatherConditionType,
-                  'intervalToAlarm': intervaltoAlarm,
-                  'location': latestAlarm.location,
-                  'weatherTypes': jsonEncode(latestAlarm.weatherTypes),
-                  'alarmID': nextAlarmId,
-                  'smartControlCombinationType': latestAlarm.smartControlCombinationType,
-                });
-
-                print("Scheduled...");
-              } on PlatformException catch (e) {
-                print("Failed to schedule alarm: ${e.message}");
-              }
-            }
+            await _reconcileNextAlarmAfterRejectedTrigger(isSharedAlarm: isSharedAlarm);
             SystemNavigator.pop();
             Get.offNamed('/bottom-navigation-bar');
 

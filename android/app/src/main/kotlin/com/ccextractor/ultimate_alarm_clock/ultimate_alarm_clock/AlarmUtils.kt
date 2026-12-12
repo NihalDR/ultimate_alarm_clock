@@ -29,14 +29,17 @@ object AlarmUtils {
         weatherConditionType: Int,
         isShared: Boolean = false,
         alarmID: String = "",
-        smartControlCombinationType: Int = 0
-    ) {
+        smartControlCombinationType: Int = 0,
+        triggerAtMillis: Long = System.currentTimeMillis() + intervalToAlarm
+    ): Long {
         val alarmType = if (isShared) "shared" else "local"
+        val requestCode = if (isShared) MainActivity.REQUEST_CODE_SHARED_ALARM
+            else MainActivity.REQUEST_CODE_LOCAL_ALARM
         val logdbHelper = LogDatabaseHelper(context)
         
         try {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val triggerAtMillis = System.currentTimeMillis() + intervalToAlarm
+            require(triggerAtMillis > System.currentTimeMillis()) { "Alarm occurrence expired" }
         
             Log.d("AlarmUtils", "Scheduling $alarmType alarm for ${Date(triggerAtMillis)} with ID: $alarmID")
         
@@ -58,11 +61,6 @@ object AlarmUtils {
                 }
             }
         
-            val requestCode = if (isShared) 
-                MainActivity.REQUEST_CODE_SHARED_ALARM 
-            else 
-                MainActivity.REQUEST_CODE_LOCAL_ALARM
-            
             Log.d("AlarmUtils", "Using request code $requestCode for $alarmType alarm")
         
             val pendingIntent = PendingIntent.getBroadcast(
@@ -86,6 +84,20 @@ object AlarmUtils {
                 )
             }
             
+            if (isActivity == 1) {
+                try {
+                    scheduleActivityMonitoring(context, alarmManager, isShared, triggerAtMillis)
+                } catch (e: Exception) {
+                    Log.e("AlarmUtils", "Activity monitoring unavailable", e)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("AlarmUtils", "Error scheduling $alarmType alarm", e)
+            throw e
+        }
+
+        // Diagnostic failures must not change the result of arming the alarm.
+        try {
             Log.d("AlarmUtils", "$alarmType alarm successfully scheduled for ${Date(triggerAtMillis)}")
             
             // Main detailed alarm scheduling log (NORMAL - always visible)
@@ -114,30 +126,10 @@ object AlarmUtils {
                 alarmID = alarmID
             )
             
-            if (isActivity == 1) {
-                scheduleActivityMonitoring(context, alarmManager, isShared, triggerAtMillis)
-            }
         } catch (e: Exception) {
-            Log.e("AlarmUtils", "Error scheduling $alarmType alarm: ${e.message}")
-            
-            // Main error log (NORMAL - always visible)
-            logdbHelper.insertLog(
-                "Failed to schedule ${alarmType.uppercase()} ALARM - Error: ${e.message}",
-                status = LogDatabaseHelper.Status.ERROR,
-                type = LogDatabaseHelper.LogType.NORMAL,
-                hasRung = 0,
-                alarmID = alarmID
-            )
-            
-            // Developer error log (DEV - only in developer mode)
-            logdbHelper.insertLog(
-                "System error during $alarmType alarm scheduling: ${e.message}",
-                status = LogDatabaseHelper.Status.ERROR,
-                type = LogDatabaseHelper.LogType.DEV,
-                hasRung = 0,
-                alarmID = alarmID
-            )
+            Log.e("AlarmUtils", "Failed to log scheduled alarm", e)
         }
+        return triggerAtMillis
     }
 
     fun cancelAlarmById(context: Context, alarmID: String, isShared: Boolean) {
@@ -319,4 +311,4 @@ object AlarmUtils {
         
         return "SCHEDULED ${alarmType.uppercase()} ALARM - Time: $alarmTime, ID: $alarmID, Type: ${alarmType.uppercase()}, Conditions: [${conditions.joinToString(", ")}]"
     }
-} 
+}

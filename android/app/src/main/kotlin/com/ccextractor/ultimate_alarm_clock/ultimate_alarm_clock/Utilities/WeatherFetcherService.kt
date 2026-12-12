@@ -69,17 +69,13 @@ class WeatherFetcherService() : Service() {
 
     private fun finishRequest(request: WeatherRequest, stopDelayMs: Long) {
         if (!request.finished.compareAndSet(false, true)) return
-        val shouldScheduleStop = synchronized(requestLock) {
+        val stopId = synchronized(requestLock) {
             if (activeRequests > 0) activeRequests--
-            activeRequests == 0
+            if (activeRequests != 0) return
+            latestStartId
         }
-        if (!shouldScheduleStop) return
         Timer().schedule(stopDelayMs) {
-            synchronized(requestLock) {
-                if (activeRequests == 0) {
-                    stopSelf(latestStartId)
-                }
-            }
+            stopSelf(stopId)
         }
     }
 

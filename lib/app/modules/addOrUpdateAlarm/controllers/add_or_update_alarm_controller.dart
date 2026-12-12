@@ -401,27 +401,16 @@ class AddOrUpdateAlarmController extends GetxController {
         (ringOn && selectedOnly.isAtSameMomentAs(todayOnly));
   }
 
-  void _refreshTimeToAlarm({DateTime? time, DateTime? date}) {
+  void _refreshTimeToAlarm({DateTime? date}) {
     timeToAlarm.value = Utils.timeUntilAlarm(
-      TimeOfDay.fromDateTime(time ?? selectedTime.value),
+      TimeOfDay.fromDateTime(getTimezoneAwareAlarmTime()),
       repeatDays,
       date ?? selectedDate.value,
       isFutureDate.value,
     );
   }
 
-  void updateAlarmTimeForTimezone() {
-    final DateTime effectiveTime =
-        (isTimezoneEnabled.value && selectedTimezoneId.value.isNotEmpty)
-            ? getTimezoneAwareAlarmTime()
-            : selectedTime.value;
-    timeToAlarm.value = Utils.timeUntilAlarm(
-      TimeOfDay.fromDateTime(effectiveTime),
-      repeatDays,
-      selectedDate.value,
-      isFutureDate.value,
-    );
-  }
+  void updateAlarmTimeForTimezone() => _refreshTimeToAlarm();
 
   String getFormattedTimezoneTime() {
     if (!isTimezoneEnabled.value || selectedTimezoneId.value.isEmpty) {
@@ -1183,7 +1172,7 @@ class AddOrUpdateAlarmController extends GetxController {
       // Shows the selected days in UI
       daysRepeating.value = Utils.getRepeatDays(repeatDays);
       // Shows the "Rings in" time
-      _refreshTimeToAlarm(time: selectedTime.value);
+      _refreshTimeToAlarm();
 
       // Setting the old values for all the auto dismissal
       isActivityenabled.value = alarmRecord.value.isActivityEnabled;

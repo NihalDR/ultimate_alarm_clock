@@ -135,15 +135,15 @@ class FirebaseMessagingService : FirebaseMessagingService() {
             }
             
             
-            Log.d("FCM", "🗑️ Canceling existing shared alarm")
-            cancelSharedAlarm()
-            
-            
-            val newIntervalToAlarm = parseAlarmTimeToInterval(newAlarmTime)
+            val now = Calendar.getInstance()
+            val newIntervalToAlarm = computeEditedSharedIntervalMillis(
+                newAlarmTime,
+                sharedPreferences.getLong("flutter.shared_alarm_trigger_at_ms", 0L),
+                sharedPreferences.getString("flutter.shared_alarm_days", null).orEmpty(),
+                now
+            )
             if (newIntervalToAlarm <= 0) {
                 Log.e("FCM", "❌ New alarm time is in the past or invalid: $newAlarmTime")
-                // Clear the shared alarm data since it's no longer valid
-                clearSharedAlarmData()
                 return
             }
             
@@ -159,7 +159,7 @@ class FirebaseMessagingService : FirebaseMessagingService() {
             Log.d("FCM", "🔧 Rescheduling with config - activity: $isActivityEnabled, location: $isLocationEnabled, weather: $isWeatherEnabled")
             
             
-            AlarmUtils.scheduleAlarm(
+            val triggerAtMillis = AlarmUtils.scheduleAlarm(
                 this,
                 newIntervalToAlarm,
                 if (isActivityEnabled) 1 else 0,
@@ -170,12 +170,14 @@ class FirebaseMessagingService : FirebaseMessagingService() {
                 weatherTypes,
                 weatherConditionType,
                 true, // isShared = true
-                alarmId
+                alarmId,
+                triggerAtMillis = now.timeInMillis + newIntervalToAlarm
             )
             
             
             val editor = sharedPreferences.edit()
             editor.putString("flutter.shared_alarm_time", newAlarmTime)
+            editor.putLong("flutter.shared_alarm_trigger_at_ms", triggerAtMillis)
             editor.apply()
             
             Log.d("FCM", "✅ Successfully rescheduled shared alarm to: $newAlarmTime")
@@ -209,77 +211,6 @@ class FirebaseMessagingService : FirebaseMessagingService() {
         }
     }
     
-    private fun parseAlarmTimeToInterval(alarmTime: String): Long {
-        try {
-            
-            val parts = alarmTime.split(":")
-            if (parts.size != 2) return 0
-            
-            val hour = parts[0].toInt()
-            val minute = parts[1].toInt()
-            
-            val calendar = Calendar.getInstance()
-            val now = Calendar.getInstance()
-            
-            calendar.set(Calendar.HOUR_OF_DAY, hour)
-            calendar.set(Calendar.MINUTE, minute)
-            calendar.set(Calendar.SECOND, 0)
-            calendar.set(Calendar.MILLISECOND, 0)
-            
-            
-            if (calendar.before(now)) {
-                calendar.add(Calendar.DAY_OF_MONTH, 1)
-            }
-            
-            val intervalToAlarm = calendar.timeInMillis - now.timeInMillis
-            Log.d("FCM", "⏰ Parsed alarm time $alarmTime to interval: ${intervalToAlarm}ms")
-            
-            return intervalToAlarm
-        } catch (e: Exception) {
-            Log.e("FCM", "❌ Error parsing alarm time $alarmTime: ${e.message}")
-            return 0
-        }
-    }
-    
-    private fun cancelSharedAlarm() {
-        try {
-            val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val intent = Intent(this, AlarmReceiver::class.java).apply {
-                putExtra("isSharedAlarm", true)
-            }
-            
-            val pendingIntent = PendingIntent.getBroadcast(
-                this,
-                MainActivity.REQUEST_CODE_SHARED_ALARM,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-            )
-            
-            alarmManager.cancel(pendingIntent)
-            Log.d("FCM", "🗑️ Canceled existing shared alarm")
-        } catch (e: Exception) {
-            Log.e("FCM", "❌ Error canceling shared alarm: ${e.message}")
-        }
-    }
-    
-    private fun clearSharedAlarmData() {
-        val sharedPreferences = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        val editor = sharedPreferences.edit()
-        editor.putBoolean("flutter.has_active_shared_alarm", false)
-        editor.remove("flutter.shared_alarm_time")
-        editor.remove("flutter.shared_alarm_id")
-        editor.remove("flutter.shared_alarm_activity")
-        editor.remove("flutter.shared_alarm_location")
-        editor.remove("flutter.shared_alarm_location_data")
-        editor.remove("flutter.shared_alarm_location_condition")
-        editor.remove("flutter.shared_alarm_weather")
-        editor.remove("flutter.shared_alarm_weather_types")
-        editor.remove("flutter.shared_alarm_weather_condition")
-        editor.apply()
-        
-        Log.d("FCM", "🧹 Cleared shared alarm data")
-    }
-
     private fun showNotification(title: String, message: String, channelId: String = "alarm_updates") {
         try {
             val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

@@ -156,15 +156,37 @@ internal fun computeLocalAlarmIntervalMillis(
     return if (nextDif > -1L) nextDif else null
 }
 
+// Time-only pushes carry no date. Keep a dated alarm on its saved day and
+// re-evaluate weekday repeats, including edits that move today's time ahead.
+internal fun computeEditedSharedIntervalMillis(
+    time: String, triggerAtMillis: Long, days: String, now: Calendar
+): Long {
+    if (days.contains('1')) {
+        return computeLocalAlarmIntervalMillis(time, days, "", 0, now) ?: -1L
+    }
+    if (triggerAtMillis > now.timeInMillis) {
+        val date = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
+            timeZone = now.timeZone
+        }.format(java.util.Date(triggerAtMillis))
+        return computeLocalAlarmIntervalMillis(time, "0000000", date, 1, now) ?: -1L
+    }
+    return computeSharedAlarmIntervalMillis(time, 0L, now, true)
+}
+
 internal fun computeSharedAlarmIntervalMillis(
     sharedAlarmTime: String,
     triggerAtMillis: Long,
     nowCalendar: Calendar = Calendar.getInstance(),
-    allowNextDayFallback: Boolean = false
+    allowNextDayFallback: Boolean = false,
+    repeatDays: String = ""
 ): Long {
     if (triggerAtMillis > 0L) {
         val diff = triggerAtMillis - nowCalendar.timeInMillis
-        return if (diff > 0L) diff else -1L
+        if (diff > 0L) return diff
+        if (!repeatDays.contains('1')) return -1L
+        return computeLocalAlarmIntervalMillis(
+            sharedAlarmTime, repeatDays, "", 0, nowCalendar
+        ) ?: -1L
     }
     val todayDiff = getTimeDifferenceForDaysAhead(sharedAlarmTime, 0, nowCalendar)
     if (todayDiff > 0L || !allowNextDayFallback) {
@@ -347,7 +369,10 @@ fun checkActiveSharedAlarm(context: Context): Map<String, Any>? {
     val weatherConditionType = sharedPreferences.getInt("flutter.shared_alarm_weather_condition", 2)
     
 
-    val timeToAlarm = computeSharedAlarmIntervalMillis(sharedAlarmTime, triggerAtMillis)
+    val timeToAlarm = computeSharedAlarmIntervalMillis(
+        sharedAlarmTime, triggerAtMillis,
+        repeatDays = sharedPreferences.getString("flutter.shared_alarm_days", null).orEmpty()
+    )
     
     Log.d("SharedAlarm", "Time until shared alarm: $timeToAlarm ms")
     

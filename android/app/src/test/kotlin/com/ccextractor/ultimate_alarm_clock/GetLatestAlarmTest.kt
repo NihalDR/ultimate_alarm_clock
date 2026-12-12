@@ -292,6 +292,15 @@ class GetLatestAlarmTest {
         val monday0700 = cal(2026, 12, 7, 7, 0)
         val friday0800TriggerMs = cal(2026, 12, 11, 8, 0).timeInMillis
 
+        assertEquals(hoursMs(98), computeEditedSharedIntervalMillis(
+            "09:00", friday0800TriggerMs, "0000000", monday0700
+        ))
+        assertEquals(hoursMs(2), computeEditedSharedIntervalMillis(
+            "09:00", friday0800TriggerMs, "0100010", monday0700
+        ))
+        assertEquals(-1L, computeEditedSharedIntervalMillis(
+            "25:00", friday0800TriggerMs, "0100010", monday0700
+        ))
         // Future-day shared alarm honors persisted triggerAtMillis instead of today
         assertEquals(
             hoursMs(4L * 24 + 1),
@@ -313,6 +322,15 @@ class GetLatestAlarmTest {
             )
         )
 
+        assertEquals(hoursMs(1), computeSharedAlarmIntervalMillis(
+            "08:00", pastTriggerMs, monday0700, true, "1111111"
+        ))
+        assertEquals(hoursMs(6 * 24L + 1), computeSharedAlarmIntervalMillis(
+            "08:00", pastTriggerMs, monday0700, true, "1000000"
+        ))
+        assertEquals(-1L, computeSharedAlarmIntervalMillis(
+            "08:00", pastTriggerMs, monday0700, true, "0000000"
+        ))
         // Legacy entries without triggerAtMillis respect allowNextDayFallback
         val monday0900 = cal(2026, 12, 7, 9, 0)
         assertEquals(
